@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends
 
 from app.core.config import Settings, get_settings
-from app.models.document import HealthResponse
+from app.schemas.document import HealthResponse
 
 router = APIRouter(tags=["health"])
 

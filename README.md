@@ -2,65 +2,44 @@
 
 AI-assisted highway Detailed Project Report (DPR) validation system.
 
-This repository currently implements the **initial engineering foundation**:
-- FastAPI backend with environment-based configuration, health check, and PDF text extraction via PyMuPDF.
-- React + TypeScript + Vite + Tailwind CSS engineering review frontend with sidebar navigation, PDF upload, processing status, page-referenced text inspection, and a validation results placeholder.
+## Current Stage: Stage 2 (Persistent Document Management & Extraction)
 
-## Repository Structure
+- **Backend**: FastAPI + SQLAlchemy 2.x (SQLite) + PyMuPDF + `pdfplumber` + Pydantic.
+- **Frontend**: React + TypeScript + Vite + Tailwind CSS + Lucide React.
+- **Capabilities**:
+  - Secure PDF upload with category tagging, size/signature validation, and UUID-based private storage.
+  - Persistent SQLite storage for documents, 1-based page text, and structured extracted tables.
+  - Paginated document library with search, category/status filters, detail inspection, page-by-page text viewer, structured HTML table viewer, and safe deletion.
+  - Backward-compatible `POST /api/v1/documents/process` and `GET /api/v1/health` endpoints.
 
-```text
-.
-├── backend/
-│   ├── app/
-│   │   ├── api/routes/          # Health and document-processing endpoints
-│   │   ├── core/                # Settings & configuration
-│   │   ├── document_processing/ # PDF validation and PyMuPDF text extraction
-│   │   ├── extraction/          # Highway entity extraction (upcoming)
-│   │   ├── validation/          # Cross-document validation rules (upcoming)
-│   │   ├── evidence/            # Evidence & page citation linking (upcoming)
-│   │   ├── reports/             # Structured review reports (upcoming)
-│   │   └── models/              # Pydantic schemas
-│   ├── tests/                   # Pytest test suite
-│   ├── .env.example
-│   ├── pytest.ini
-│   └── requirements.txt
-├── frontend/
-│   ├── src/
-│   │   ├── components/          # Sidebar, UploadSection, ProcessingStatus, ValidationPlaceholder
-│   │   ├── services/            # Backend API client
-│   │   └── types/               # TypeScript interfaces
-│   ├── .env.example
-│   ├── package.json
-│   └── vite.config.ts
-├── docs/
-├── sample_outputs/
-├── .gitignore
-└── README.md
-```
+## Documentation
 
-## Setup & Run Instructions
+- [Stage 2 Implementation](docs/stage-2-implementation.md)
+- [Database Schema](docs/database-schema.md)
+- [Document Processing Pipeline](docs/document-processing-pipeline.md)
+- [API Reference](docs/api-reference.md)
+- [Security and Data Handling](docs/security-and-data-handling.md)
 
-### 1. Backend (FastAPI)
+## Setup & Run Instructions (PowerShell)
+
+### 1. Backend
 
 ```powershell
 cd backend
 copy .env.example .env
 uv venv --python 3.11 .venv
 uv pip install --python .venv\Scripts\python.exe -r requirements.txt
-.venv\Scripts\python.exe -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
-
-- Health check: `GET http://127.0.0.1:8000/api/v1/health`
-- PDF processing: `POST http://127.0.0.1:8000/api/v1/documents/process`
 
 Run backend tests:
 
 ```powershell
 cd backend
-.venv\Scripts\python.exe -m pytest -v
+.\.venv\Scripts\python.exe -m pytest -v
 ```
 
-### 2. Frontend (React + Vite + TypeScript)
+### 2. Frontend
 
 ```powershell
 cd frontend
@@ -69,9 +48,7 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:5173` in your browser.
-
-Build frontend for production verification:
+Verify frontend TypeScript and production build:
 
 ```powershell
 cd frontend

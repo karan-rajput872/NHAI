@@ -4,18 +4,29 @@ import {
   CheckCircle2,
   FileText,
   Loader2,
+  RotateCcw,
   UploadCloud,
 } from 'lucide-react';
-import type { DocumentProcessResponse } from '../types/document';
+import type { DocumentType, DocumentUploadResponse } from '../types/document';
 
 const MAX_CLIENT_SIZE_MB = 25;
 const MAX_CLIENT_SIZE_BYTES = MAX_CLIENT_SIZE_MB * 1024 * 1024;
 
+const DOCUMENT_TYPE_OPTIONS: { value: DocumentType; label: string }[] = [
+  { value: 'report', label: 'Main DPR Report' },
+  { value: 'schedule', label: 'Engineering Schedule' },
+  { value: 'boq', label: 'Bill of Quantities (BOQ)' },
+  { value: 'estimate', label: 'Cost Estimate' },
+  { value: 'drawing', label: 'Technical Drawing' },
+  { value: 'other', label: 'Other Supporting Volume' },
+];
+
 interface UploadSectionProps {
   isUploading: boolean;
   errorMessage: string | null;
-  lastResult: DocumentProcessResponse | null;
-  onUpload: (file: File) => Promise<void>;
+  lastResult: DocumentUploadResponse | null;
+  onUpload: (file: File, documentType: DocumentType) => Promise<void>;
+  onOpenDocument?: (documentId: string) => void;
 }
 
 export function UploadSection({
@@ -23,9 +34,11 @@ export function UploadSection({
   errorMessage,
   lastResult,
   onUpload,
+  onOpenDocument,
 }: UploadSectionProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [documentType, setDocumentType] = useState<DocumentType>('report');
   const [clientError, setClientError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
 
@@ -68,21 +81,46 @@ export function UploadSection({
 
   const handleSubmit = async () => {
     if (!selectedFile || isUploading) return;
-    await onUpload(selectedFile);
+    await onUpload(selectedFile, documentType);
   };
 
   const displayError = clientError || errorMessage;
 
   return (
     <section className="rounded-lg border border-slate-200 bg-white p-6 shadow-xs">
-      <div className="mb-4">
-        <h2 className="text-base font-semibold text-slate-900">
-          Upload DPR Document (PDF)
-        </h2>
-        <p className="mt-1 text-sm text-slate-600">
-          Select a highway Detailed Project Report PDF to extract page-level
-          text and page references. Maximum size: {MAX_CLIENT_SIZE_MB} MB.
-        </p>
+      <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h2 className="text-base font-semibold text-slate-900">
+            Upload DPR Document (PDF)
+          </h2>
+          <p className="mt-1 text-sm text-slate-600">
+            Upload a highway Detailed Project Report PDF to store it securely,
+            extract page-level text, and detect engineering tables. Limit:{' '}
+            {MAX_CLIENT_SIZE_MB} MB.
+          </p>
+        </div>
+
+        <div className="w-full sm:w-64">
+          <label
+            htmlFor="dpr-document-type"
+            className="block text-xs font-medium text-slate-700"
+          >
+            Document Category
+          </label>
+          <select
+            id="dpr-document-type"
+            value={documentType}
+            onChange={(e) => setDocumentType(e.target.value as DocumentType)}
+            disabled={isUploading}
+            className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:border-blue-500 focus:outline-none"
+          >
+            {DOCUMENT_TYPE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       <div
@@ -103,7 +141,7 @@ export function UploadSection({
           Drag and drop a PDF file here, or browse from your computer
         </p>
         <p className="mt-1 text-xs text-slate-500">
-          Accepted format: .pdf only
+          Accepted format: .pdf only (max {MAX_CLIENT_SIZE_MB} MB)
         </p>
 
         <input
@@ -134,7 +172,8 @@ export function UploadSection({
                 {selectedFile.name}
               </p>
               <p className="text-xs text-slate-500">
-                {(selectedFile.size / 1024).toFixed(1)} KB
+                {(selectedFile.size / 1024).toFixed(1)} KB • Category:{' '}
+                {documentType}
               </p>
             </div>
           </div>
@@ -148,10 +187,10 @@ export function UploadSection({
             {isUploading ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                Processing PDF...
+                Uploading & Extracting...
               </>
             ) : (
-              'Process Document'
+              'Upload & Process PDF'
             )}
           </button>
         </div>
@@ -160,20 +199,45 @@ export function UploadSection({
       {displayError && (
         <div
           role="alert"
-          className="mt-4 flex items-start gap-2.5 rounded-md border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+          className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
         >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-          <span>{displayError}</span>
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+            <span>{displayError}</span>
+          </div>
+          {selectedFile && !clientError && (
+            <button
+              type="button"
+              onClick={handleSubmit}
+              disabled={isUploading}
+              className="inline-flex items-center gap-1.5 rounded border border-rose-300 bg-white px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Retry
+            </button>
+          )}
         </div>
       )}
 
       {!displayError && !isUploading && lastResult && (
-        <div className="mt-4 flex items-start gap-2.5 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-          <span>
-            Successfully extracted {lastResult.page_count} page(s) from{' '}
-            <strong>{lastResult.document_name}</strong>.
-          </span>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+          <div className="flex items-start gap-2.5">
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+            <span>
+              Processed <strong>{lastResult.original_filename}</strong>:{' '}
+              {lastResult.page_count} page(s), {lastResult.table_count}{' '}
+              table(s) extracted.
+            </span>
+          </div>
+          {onOpenDocument && (
+            <button
+              type="button"
+              onClick={() => onOpenDocument(lastResult.id)}
+              className="rounded border border-emerald-300 bg-white px-3 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-100"
+            >
+              Inspect Document
+            </button>
+          )}
         </div>
       )}
     </section>

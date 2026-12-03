@@ -1,17 +1,27 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  CheckCircle2,
   FileText,
   RefreshCw,
   Server,
 } from 'lucide-react';
-import { ProcessingStatus } from './components/ProcessingStatus';
+import { DocumentDetailView } from './components/DocumentDetailView';
+import { DocumentLibrary } from './components/DocumentLibrary';
 import { Sidebar } from './components/Sidebar';
 import { UploadSection } from './components/UploadSection';
 import { ValidationPlaceholder } from './components/ValidationPlaceholder';
-import { fetchHealth, processDocument } from './services/api';
+import {
+  deleteDocumentById,
+  fetchDocuments,
+  fetchHealth,
+  uploadDocument,
+} from './services/api';
 import type {
-  DocumentProcessResponse,
+  DocumentListItem,
+  DocumentStatus,
+  DocumentType,
+  DocumentUploadResponse,
   HealthStatus,
   NavSection,
 } from './types/document';
@@ -24,12 +34,25 @@ export function App() {
 
   const [isUploading, setIsUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [processedDocs, setProcessedDocs] = useState<DocumentProcessResponse[]>(
-    [],
-  );
-  const [selectedDocIndex, setSelectedDocIndex] = useState(0);
+  const [lastUploadResult, setLastUploadResult] =
+    useState<DocumentUploadResponse | null>(null);
 
-  const checkBackendHealth = async () => {
+  const [documents, setDocuments] = useState<DocumentListItem[]>([]);
+  const [totalRecords, setTotalRecords] = useState(0);
+  const [page, setPage] = useState(1);
+  const [pageSize] = useState(10);
+  const [totalPages, setTotalPages] = useState(0);
+  const [isLoadingDocs, setIsLoadingDocs] = useState(false);
+  const [docsError, setDocsError] = useState<string | null>(null);
+
+  const [search, setSearch] = useState('');
+  const [typeFilter, setTypeFilter] = useState<DocumentType | ''>('');
+  const [statusFilter, setStatusFilter] = useState<DocumentStatus | ''>('');
+
+  const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
+  const [bannerMessage, setBannerMessage] = useState<string | null>(null);
+
+  const checkBackendHealth = useCallback(async () => {
     setHealthError(null);
     try {
       const result = await fetchHealth();
@@ -42,19 +65,49 @@ export function App() {
         err instanceof Error ? err.message : 'Unable to reach backend API.',
       );
     }
-  };
+  }, []);
+
+  const loadDocuments = useCallback(async () => {
+    setIsLoadingDocs(true);
+    setDocsError(null);
+    try {
+      const res = await fetchDocuments({
+        page,
+        pageSize,
+        search,
+        documentType: typeFilter,
+        status: statusFilter,
+      });
+      setDocuments(res.items);
+      setTotalRecords(res.total_records);
+      setTotalPages(res.total_pages);
+    } catch (err) {
+      setDocsError(
+        err instanceof Error ? err.message : 'Failed to load documents.',
+      );
+    } finally {
+      setIsLoadingDocs(false);
+    }
+  }, [page, pageSize, search, typeFilter, statusFilter]);
 
   useEffect(() => {
     void checkBackendHealth();
-  }, []);
+  }, [checkBackendHealth]);
 
-  const handleUpload = async (file: File) => {
+  useEffect(() => {
+    void loadDocuments();
+  }, [loadDocuments]);
+
+  const handleUpload = async (file: File, documentType: DocumentType) => {
     setIsUploading(true);
     setUploadError(null);
+    setBannerMessage(null);
     try {
-      const result = await processDocument(file);
-      setProcessedDocs((prev) => [result, ...prev]);
-      setSelectedDocIndex(0);
+      const result = await uploadDocument(file, documentType);
+      setLastUploadResult(result);
+      setSelectedDocId(result.id);
+      setPage(1);
+      await loadDocuments();
     } catch (err) {
       setUploadError(
         err instanceof Error
@@ -66,10 +119,30 @@ export function App() {
     }
   };
 
-  const totalPagesProcessed = processedDocs.reduce(
-    (sum, doc) => sum + doc.page_count,
-    0,
-  );
+  const handleOpenDocument = (documentId: string) => {
+    setSelectedDocId(documentId);
+    setActiveSection('detail');
+  };
+
+  const handleDeleteDocument = async (documentId: string) => {
+    setBannerMessage(null);
+    setDocsError(null);
+    try {
+      const res = await deleteDocumentById(documentId);
+      if (selectedDocId === documentId) {
+        setSelectedDocId(null);
+        if (activeSection === 'detail') {
+          setActiveSection('library');
+        }
+      }
+      setBannerMessage(res.message);
+      await loadDocuments();
+    } catch (err) {
+      setDocsError(
+        err instanceof Error ? err.message : 'Failed to delete document.',
+      );
+    }
+  };
 
   return (
     <div className="flex min-h-screen bg-slate-50 text-slate-900">
@@ -77,6 +150,7 @@ export function App() {
         activeSection={activeSection}
         onSelect={setActiveSection}
         backendOnline={backendOnline}
+        hasSelectedDocument={selectedDocId !== null}
       />
 
       <div className="flex flex-1 flex-col">
@@ -86,7 +160,8 @@ export function App() {
               Highway DPR Validation Workspace
             </h2>
             <p className="text-xs text-slate-500">
-              NHAI Innovation Hackathon 8.0 — Foundation Prototype
+              NHAI Innovation Hackathon 8.0 — Stage 2 Document Management &
+              Extraction
             </p>
           </div>
 
@@ -100,7 +175,7 @@ export function App() {
           </button>
         </header>
 
-        <main className="mx-auto w-full max-w-5xl flex-1 space-y-6 p-6">
+        <main className="mx-auto w-full max-w-6xl flex-1 space-y-6 p-6">
           {backendOnline === false && (
             <div
               role="alert"
@@ -116,6 +191,22 @@ export function App() {
             </div>
           )}
 
+          {bannerMessage && (
+            <div className="flex items-center justify-between rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                <span>{bannerMessage}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBannerMessage(null)}
+                className="text-xs font-medium text-emerald-700 hover:underline"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
           {activeSection === 'overview' && (
             <>
               <section className="grid gap-4 sm:grid-cols-3">
@@ -126,7 +217,7 @@ export function App() {
                   </div>
                   <p className="mt-2 text-lg font-semibold text-slate-900">
                     {backendOnline === true
-                      ? `Online (${health?.version ?? 'v0.1.0'})`
+                      ? `Online (${health?.version ?? 'v0.2.0'})`
                       : backendOnline === false
                         ? 'Offline'
                         : 'Checking...'}
@@ -136,20 +227,20 @@ export function App() {
                 <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-xs">
                   <div className="flex items-center gap-2 text-xs font-medium text-slate-500">
                     <FileText className="h-4 w-4" />
-                    <span>Documents Processed (Session)</span>
+                    <span>Persisted Documents</span>
                   </div>
                   <p className="mt-2 text-lg font-semibold text-slate-900">
-                    {processedDocs.length}
+                    {totalRecords}
                   </p>
                 </div>
 
                 <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-xs">
                   <div className="flex items-center gap-2 text-xs font-medium text-slate-500">
                     <FileText className="h-4 w-4" />
-                    <span>Total Pages Extracted</span>
+                    <span>Pages on Current View</span>
                   </div>
                   <p className="mt-2 text-lg font-semibold text-slate-900">
-                    {totalPagesProcessed}
+                    {documents.reduce((acc, d) => acc + d.page_count, 0)}
                   </p>
                 </div>
               </section>
@@ -157,14 +248,38 @@ export function App() {
               <UploadSection
                 isUploading={isUploading}
                 errorMessage={uploadError}
-                lastResult={processedDocs[0] ?? null}
+                lastResult={lastUploadResult}
                 onUpload={handleUpload}
+                onOpenDocument={handleOpenDocument}
               />
 
-              <ProcessingStatus
-                documents={processedDocs}
-                selectedDocIndex={selectedDocIndex}
-                onSelectDoc={setSelectedDocIndex}
+              <DocumentLibrary
+                documents={documents}
+                totalRecords={totalRecords}
+                page={page}
+                pageSize={pageSize}
+                totalPages={totalPages}
+                isLoading={isLoadingDocs}
+                errorMessage={docsError}
+                search={search}
+                documentTypeFilter={typeFilter}
+                statusFilter={statusFilter}
+                onSearchChange={(val) => {
+                  setSearch(val);
+                  setPage(1);
+                }}
+                onTypeFilterChange={(val) => {
+                  setTypeFilter(val);
+                  setPage(1);
+                }}
+                onStatusFilterChange={(val) => {
+                  setStatusFilter(val);
+                  setPage(1);
+                }}
+                onPageChange={setPage}
+                onRefresh={() => void loadDocuments()}
+                onSelectDocument={handleOpenDocument}
+                onDeleteDocument={handleDeleteDocument}
               />
 
               <ValidationPlaceholder />
@@ -175,16 +290,48 @@ export function App() {
             <UploadSection
               isUploading={isUploading}
               errorMessage={uploadError}
-              lastResult={processedDocs[0] ?? null}
+              lastResult={lastUploadResult}
               onUpload={handleUpload}
+              onOpenDocument={handleOpenDocument}
             />
           )}
 
-          {activeSection === 'status' && (
-            <ProcessingStatus
-              documents={processedDocs}
-              selectedDocIndex={selectedDocIndex}
-              onSelectDoc={setSelectedDocIndex}
+          {activeSection === 'library' && (
+            <DocumentLibrary
+              documents={documents}
+              totalRecords={totalRecords}
+              page={page}
+              pageSize={pageSize}
+              totalPages={totalPages}
+              isLoading={isLoadingDocs}
+              errorMessage={docsError}
+              search={search}
+              documentTypeFilter={typeFilter}
+              statusFilter={statusFilter}
+              onSearchChange={(val) => {
+                setSearch(val);
+                setPage(1);
+              }}
+              onTypeFilterChange={(val) => {
+                setTypeFilter(val);
+                setPage(1);
+              }}
+              onStatusFilterChange={(val) => {
+                setStatusFilter(val);
+                setPage(1);
+              }}
+              onPageChange={setPage}
+              onRefresh={() => void loadDocuments()}
+              onSelectDocument={handleOpenDocument}
+              onDeleteDocument={handleDeleteDocument}
+            />
+          )}
+
+          {activeSection === 'detail' && selectedDocId && (
+            <DocumentDetailView
+              documentId={selectedDocId}
+              onBack={() => setActiveSection('library')}
+              onDelete={handleDeleteDocument}
             />
           )}
 
