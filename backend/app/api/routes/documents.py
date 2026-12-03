@@ -18,6 +18,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
+from app.document_processing.ocr_engine import OcrSettings, TesseractOcrEngine
 from app.document_processing.pdf_processor import (
     FileTooLargeError,
     InvalidFileError,
@@ -78,6 +79,14 @@ async def upload_document(
                 max_size_bytes=settings.max_upload_size_bytes,
             )
         )
+        ocr_settings = OcrSettings(
+            enabled=settings.ocr_enabled,
+            tesseract_cmd=settings.tesseract_cmd,
+            languages=settings.ocr_languages,
+            dpi=settings.ocr_dpi,
+            timeout_seconds=settings.ocr_timeout_seconds,
+            min_text_chars=settings.ocr_min_text_chars,
+        )
         return await run_in_threadpool(
             ingest_and_process_from_path,
             db=db,
@@ -87,6 +96,7 @@ async def upload_document(
             file_size_bytes=file_size_bytes,
             document_type=document_type,
             storage_dir=settings.resolved_upload_dir,
+            ocr_settings=ocr_settings,
         )
     except FileTooLargeError as exc:
         raise HTTPException(
@@ -132,11 +142,27 @@ async def process_document(
                 max_size_bytes=settings.max_upload_size_bytes,
             )
         )
+        ocr_engine = (
+            TesseractOcrEngine(
+                OcrSettings(
+                    enabled=settings.ocr_enabled,
+                    tesseract_cmd=settings.tesseract_cmd,
+                    languages=settings.ocr_languages,
+                    dpi=settings.ocr_dpi,
+                    timeout_seconds=settings.ocr_timeout_seconds,
+                    min_text_chars=settings.ocr_min_text_chars,
+                )
+            )
+            if settings.ocr_enabled
+            else None
+        )
         return await run_in_threadpool(
             extract_pdf_text_from_path,
             temp_path,
             safe_name,
             file_size_bytes,
+            ocr_engine,
+            settings.ocr_min_text_chars,
         )
     except FileTooLargeError as exc:
         raise HTTPException(

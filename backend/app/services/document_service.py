@@ -11,6 +11,7 @@ from sqlalchemy import asc, desc, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.document_processing.ocr_engine import OcrEngine, OcrSettings, TesseractOcrEngine
 from app.document_processing.pdf_processor import (
     ExtractedPageData,
     InvalidFileError,
@@ -124,6 +125,8 @@ def _extract_and_persist(
     file_size_bytes: int,
     document_type: DocumentType,
     storage_dir: Path,
+    ocr_engine: OcrEngine | None = None,
+    ocr_min_text_chars: int = 20,
 ) -> DocumentUploadResponse:
     """Extract pages and tables from stored_path and persist to SQLite atomically."""
     uploaded_at = datetime.now(timezone.utc)
@@ -131,6 +134,8 @@ def _extract_and_persist(
         extracted_pages: list[ExtractedPageData] = extract_pages_from_path(
             stored_path,
             safe_name,
+            ocr_engine=ocr_engine,
+            ocr_min_text_chars=ocr_min_text_chars,
         )
 
         warnings: list[str] = []
@@ -163,6 +168,11 @@ def _extract_and_persist(
             warnings.append(
                 f"{potentially_scanned_pages} page(s) contain images with no extractable text and may require OCR."
             )
+
+        ocr_used = any(p.ocr_applied for p in extracted_pages)
+        doc_extraction_method = (
+            "pymupdf+pdfplumber+tesseract" if ocr_used else "pymupdf+pdfplumber"
+        )
 
         total_chars = sum(p.char_count for p in extracted_pages)
         total_tables = len(table_summary.tables)
@@ -198,7 +208,7 @@ def _extract_and_persist(
             table_count=total_tables,
             warning_count=len(warnings),
             status=final_status.value,
-            extraction_method="pymupdf+pdfplumber",
+            extraction_method=doc_extraction_method,
             extraction_summary=summary_model.model_dump(),
             error_message=None,
             uploaded_at=uploaded_at,
@@ -277,9 +287,18 @@ def ingest_and_process_from_path(
     file_size_bytes: int,
     document_type: DocumentType,
     storage_dir: Path,
+    ocr_settings: OcrSettings | None = None,
+    ocr_engine: OcrEngine | None = None,
 ) -> DocumentUploadResponse:
     """Validate PDF structure from a streamed temp file, store privately, extract, and persist."""
     _validate_pdf_file_structure(temp_path, None, safe_name)
+
+    active_ocr = ocr_engine
+    min_chars = 20
+    if ocr_settings is not None:
+        min_chars = ocr_settings.min_text_chars
+        if active_ocr is None and ocr_settings.enabled:
+            active_ocr = TesseractOcrEngine(ocr_settings)
 
     document_id = str(uuid.uuid4())
     storage_filename = generate_storage_filename(document_id)
@@ -295,6 +314,8 @@ def ingest_and_process_from_path(
         file_size_bytes=file_size_bytes,
         document_type=document_type,
         storage_dir=storage_dir,
+        ocr_engine=active_ocr,
+        ocr_min_text_chars=min_chars,
     )
 
 

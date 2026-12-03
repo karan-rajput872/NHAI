@@ -22,6 +22,12 @@ class Settings(BaseSettings):
     temp_upload_dir: str = ".tmp_uploads"
     database_url: str = "sqlite:///./data/dpr_intelligence.db"
     upload_storage_dir: str = "data/uploads"
+    ocr_enabled: bool = True
+    tesseract_cmd: str = ""
+    ocr_languages: str = "eng"
+    ocr_dpi: int = Field(default=200, ge=72, le=400)
+    ocr_timeout_seconds: int = Field(default=30, ge=1, le=300)
+    ocr_min_text_chars: int = Field(default=20, ge=0, le=500)
 
     model_config = SettingsConfigDict(
         env_file=str(ENV_FILE_PATH),

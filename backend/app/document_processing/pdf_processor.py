@@ -10,6 +10,7 @@ import time
 from fastapi import UploadFile
 import pymupdf
 
+from app.document_processing.ocr_engine import OcrEngine
 from app.schemas.document import DocumentProcessResponse, PageText
 
 PDF_MAGIC_HEADER = b"%PDF-"
@@ -35,7 +36,7 @@ class PDFProcessingError(RuntimeError):
 
 @dataclass
 class ExtractedPageData:
-    """Internal result for a single page extracted via PyMuPDF."""
+    """Internal result for a single page extracted via PyMuPDF and optional OCR."""
 
     page_number: int
     extracted_text: str
@@ -45,6 +46,8 @@ class ExtractedPageData:
     extraction_status: str
     extraction_method: str
     error_message: str | None = None
+    ocr_confidence: float | None = None
+    ocr_applied: bool = False
 
 
 def normalize_content_type(content_type: str | None) -> str | None:
@@ -195,8 +198,13 @@ async def stream_upload_to_temp_file(
         raise
 
 
-def extract_pages_from_path(pdf_path: Path, safe_name: str) -> list[ExtractedPageData]:
-    """Extract page-by-page text from a PDF on disk using PyMuPDF."""
+def extract_pages_from_path(
+    pdf_path: Path,
+    safe_name: str,
+    ocr_engine: OcrEngine | None = None,
+    ocr_min_text_chars: int = 20,
+) -> list[ExtractedPageData]:
+    """Extract page-by-page text from a PDF on disk using PyMuPDF, with OCR fallback for scanned pages."""
     pages: list[ExtractedPageData] = []
     try:
         with pymupdf.open(pdf_path) as doc:
@@ -215,6 +223,70 @@ def extract_pages_from_path(pdf_path: Path, safe_name: str) -> list[ExtractedPag
                     char_count = len(cleaned_text)
                     is_empty = char_count == 0
                     has_images = len(page.get_images(full=False)) > 0
+
+                    # Only attempt OCR when embedded text is below threshold and page has raster images.
+                    # Pages with usable digital text (even if they also contain images) keep digital text
+                    # to avoid duplicating or corrupting existing embedded content.
+                    should_run_ocr = (
+                        ocr_engine is not None
+                        and has_images
+                        and char_count < ocr_min_text_chars
+                    )
+
+                    if should_run_ocr and ocr_engine is not None:
+                        ocr_res = ocr_engine.ocr_page(page)
+                        if ocr_res.status == "completed" and ocr_res.text:
+                            pages.append(
+                                ExtractedPageData(
+                                    page_number=index,
+                                    extracted_text=ocr_res.text,
+                                    char_count=ocr_res.char_count,
+                                    is_empty_text=False,
+                                    needs_ocr=False,
+                                    extraction_status="completed",
+                                    extraction_method=ocr_res.extraction_method,
+                                    ocr_confidence=ocr_res.mean_confidence,
+                                    ocr_applied=True,
+                                )
+                            )
+                            continue
+
+                        if ocr_res.status == "empty":
+                            pages.append(
+                                ExtractedPageData(
+                                    page_number=index,
+                                    extracted_text=cleaned_text,
+                                    char_count=char_count,
+                                    is_empty_text=is_empty,
+                                    needs_ocr=True,
+                                    extraction_status="empty" if is_empty else "completed",
+                                    extraction_method=ocr_res.extraction_method,
+                                    ocr_confidence=ocr_res.mean_confidence,
+                                    ocr_applied=True,
+                                )
+                            )
+                            continue
+
+                        # OCR engine unavailable or failed on this page: isolate and preserve digital fallback
+                        pages.append(
+                            ExtractedPageData(
+                                page_number=index,
+                                extracted_text=cleaned_text,
+                                char_count=char_count,
+                                is_empty_text=is_empty,
+                                needs_ocr=True,
+                                extraction_status=(
+                                    "failed"
+                                    if (ocr_res.status == "failed" and is_empty)
+                                    else ("empty" if is_empty else "completed")
+                                ),
+                                extraction_method="pymupdf",
+                                error_message=ocr_res.error_message,
+                                ocr_applied=False,
+                            )
+                        )
+                        continue
+
                     needs_ocr = is_empty and has_images
                     status = "empty" if is_empty else "completed"
 
@@ -255,9 +327,16 @@ def extract_pdf_text_from_path(
     pdf_path: Path,
     safe_name: str,
     file_size_bytes: int,
+    ocr_engine: OcrEngine | None = None,
+    ocr_min_text_chars: int = 20,
 ) -> DocumentProcessResponse:
     """Extract Stage 1 DocumentProcessResponse from a validated PDF path."""
-    extracted_pages = extract_pages_from_path(pdf_path, safe_name)
+    extracted_pages = extract_pages_from_path(
+        pdf_path,
+        safe_name,
+        ocr_engine=ocr_engine,
+        ocr_min_text_chars=ocr_min_text_chars,
+    )
     pages = [
         PageText(
             page_number=p.page_number,
