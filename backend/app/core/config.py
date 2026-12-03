@@ -2,22 +2,29 @@
 
 from functools import lru_cache
 from pathlib import Path
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+BACKEND_ROOT = Path(__file__).resolve().parents[2]
+ENV_FILE_PATH = BACKEND_ROOT / ".env"
 
 
 class Settings(BaseSettings):
     """Runtime settings for the DPR Intelligence API."""
 
     app_name: str = "DPR Intelligence API"
-    app_version: str = "0.1.0"
+    app_version: str = "0.2.0"
     app_env: str = "development"
     api_v1_prefix: str = "/api/v1"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
-    max_upload_size_mb: int = 25
+    max_upload_size_mb: int = Field(default=25, gt=0)
     temp_upload_dir: str = ".tmp_uploads"
+    database_url: str = "sqlite:///./data/dpr_intelligence.db"
+    upload_storage_dir: str = "data/uploads"
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=str(ENV_FILE_PATH),
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -36,12 +43,36 @@ class Settings(BaseSettings):
 
     @property
     def resolved_temp_dir(self) -> Path:
-        base_dir = Path(__file__).resolve().parents[2]
         temp_path = Path(self.temp_upload_dir)
         if not temp_path.is_absolute():
-            temp_path = base_dir / temp_path
+            temp_path = BACKEND_ROOT / temp_path
         temp_path.mkdir(parents=True, exist_ok=True)
         return temp_path
+
+    @property
+    def resolved_upload_dir(self) -> Path:
+        upload_path = Path(self.upload_storage_dir)
+        if not upload_path.is_absolute():
+            upload_path = BACKEND_ROOT / upload_path
+        upload_path.mkdir(parents=True, exist_ok=True)
+        return upload_path
+
+    @property
+    def resolved_database_url(self) -> str:
+        url = self.database_url
+        if url.startswith("sqlite:///./"):
+            rel_path = url.removeprefix("sqlite:///./")
+            db_path = (BACKEND_ROOT / rel_path).resolve()
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            return f"sqlite:///{db_path.as_posix()}"
+        if url.startswith("sqlite:///") and not url.startswith("sqlite:///:memory:"):
+            raw_path = url.removeprefix("sqlite:///")
+            db_path = Path(raw_path)
+            if not db_path.is_absolute():
+                db_path = (BACKEND_ROOT / db_path).resolve()
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            return f"sqlite:///{db_path.as_posix()}"
+        return url
 
 
 @lru_cache

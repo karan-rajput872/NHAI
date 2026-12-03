@@ -14,11 +14,17 @@ htmlcov/
 .env.local
 .env.*.local
 
-# Temporary uploads & local DB
+# Temporary uploads, private storage & local DB
 backend/.tmp_uploads/
+backend/data/
+data/
 *.db
 *.sqlite
 *.sqlite3
+
+# Logs and local diagnostic files
+*.log
+*.tsbuildinfo
 
 # Node / Frontend
 frontend/node_modules/

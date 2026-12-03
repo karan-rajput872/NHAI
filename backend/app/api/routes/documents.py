@@ -1,37 +1,92 @@
-"""Document upload and PDF text-extraction endpoints."""
+"""Document upload, management, page text, and table extraction endpoints."""
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+import os
+from pathlib import Path
+from typing import Literal
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    UploadFile,
+    status,
+)
+from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.core.config import Settings, get_settings
+from app.core.database import get_db
 from app.document_processing.pdf_processor import (
     FileTooLargeError,
     InvalidFileError,
     PDFProcessingError,
-    extract_pdf_text,
+    extract_pdf_text_from_path,
+    safe_unlink,
+    stream_upload_to_temp_file,
 )
-from app.models.document import DocumentProcessResponse
+from app.schemas.document import (
+    DocumentDeleteResponse,
+    DocumentDetailResponse,
+    DocumentListResponse,
+    DocumentProcessResponse,
+    DocumentStatus,
+    DocumentStatusResponse,
+    DocumentType,
+    DocumentUploadResponse,
+)
+from app.schemas.page import PageDetailResponse, PageListResponse
+from app.schemas.table import TableListResponse
+from app.services.document_service import (
+    DatabaseOperationError,
+    DocumentNotFoundError,
+    InvalidIdentifierError,
+    StorageDeletionError,
+    delete_document,
+    get_document_detail,
+    get_document_page,
+    get_document_status,
+    ingest_and_process_from_path,
+    list_document_pages,
+    list_document_tables,
+    list_documents,
+)
+from app.services.storage_service import StorageError
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
 
 @router.post(
-    "/process",
-    response_model=DocumentProcessResponse,
-    status_code=status.HTTP_200_OK,
+    "",
+    response_model=DocumentUploadResponse,
+    status_code=status.HTTP_201_CREATED,
 )
-async def process_document(
+async def upload_document(
     file: UploadFile = File(...),
+    document_type: DocumentType = Form(DocumentType.OTHER),
+    db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
-) -> DocumentProcessResponse:
-    """Validate an uploaded PDF and extract page-level text with page numbers."""
+) -> DocumentUploadResponse:
+    """Upload a DPR PDF in bounded chunks, offload extraction to threadpool, and persist to SQLite."""
+    temp_path: Path | None = None
     try:
-        file_bytes = await file.read()
-        return extract_pdf_text(
-            filename=file.filename,
-            content_type=file.content_type,
-            file_bytes=file_bytes,
-            max_size_bytes=settings.max_upload_size_bytes,
-            temp_dir=settings.resolved_temp_dir,
+        safe_name, normalized_mime, temp_path, file_size_bytes = (
+            await stream_upload_to_temp_file(
+                upload_file=file,
+                temp_dir=settings.resolved_temp_dir,
+                max_size_bytes=settings.max_upload_size_bytes,
+            )
+        )
+        return await run_in_threadpool(
+            ingest_and_process_from_path,
+            db=db,
+            safe_name=safe_name,
+            normalized_mime=normalized_mime,
+            temp_path=temp_path,
+            file_size_bytes=file_size_bytes,
+            document_type=document_type,
+            storage_dir=settings.resolved_upload_dir,
         )
     except FileTooLargeError as exc:
         raise HTTPException(
@@ -45,8 +100,242 @@ async def process_document(
         ) from exc
     except PDFProcessingError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+    except (StorageError, DatabaseOperationError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=str(exc),
         ) from exc
     finally:
+        safe_unlink(temp_path)
         await file.close()
+
+
+@router.post(
+    "/process",
+    response_model=DocumentProcessResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def process_document(
+    file: UploadFile = File(...),
+    settings: Settings = Depends(get_settings),
+) -> DocumentProcessResponse:
+    """Stage 1 backward-compatible endpoint: bounded upload + threadpool page text extraction."""
+    temp_path: Path | None = None
+    try:
+        safe_name, _, temp_path, file_size_bytes = (
+            await stream_upload_to_temp_file(
+                upload_file=file,
+                temp_dir=settings.resolved_temp_dir,
+                max_size_bytes=settings.max_upload_size_bytes,
+            )
+        )
+        return await run_in_threadpool(
+            extract_pdf_text_from_path,
+            temp_path,
+            safe_name,
+            file_size_bytes,
+        )
+    except FileTooLargeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=str(exc),
+        ) from exc
+    except InvalidFileError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except PDFProcessingError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+    finally:
+        safe_unlink(temp_path)
+        await file.close()
+
+
+@router.get("", response_model=DocumentListResponse)
+def get_documents(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(10, ge=1, le=100),
+    search: str | None = Query(None, max_length=200),
+    document_type: DocumentType | None = Query(None),
+    status_filter: DocumentStatus | None = Query(None, alias="status"),
+    sort_by: Literal[
+        "uploaded_at",
+        "original_filename",
+        "page_count",
+        "file_size_bytes",
+    ] = Query("uploaded_at"),
+    sort_order: Literal["asc", "desc"] = Query("desc"),
+    db: Session = Depends(get_db),
+) -> DocumentListResponse:
+    """List persisted DPR documents with search, filters, and pagination."""
+    return list_documents(
+        db=db,
+        page=page,
+        page_size=page_size,
+        search=search,
+        document_type=document_type,
+        status_filter=status_filter,
+        sort_by=sort_by,
+        sort_order=sort_order,
+    )
+
+
+@router.get("/{document_id}", response_model=DocumentDetailResponse)
+def get_document(
+    document_id: str,
+    db: Session = Depends(get_db),
+) -> DocumentDetailResponse:
+    """Retrieve metadata and extraction summary for a single document."""
+    try:
+        return get_document_detail(db=db, document_id=document_id)
+    except InvalidIdentifierError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except DocumentNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+
+
+@router.get("/{document_id}/status", response_model=DocumentStatusResponse)
+def get_status(
+    document_id: str,
+    db: Session = Depends(get_db),
+) -> DocumentStatusResponse:
+    """Retrieve processing status and summary counts for a document."""
+    try:
+        return get_document_status(db=db, document_id=document_id)
+    except InvalidIdentifierError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except DocumentNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+
+
+@router.get("/{document_id}/pages", response_model=PageListResponse)
+def get_pages(
+    document_id: str,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+    empty_only: bool | None = Query(None),
+    db: Session = Depends(get_db),
+) -> PageListResponse:
+    """List page summaries for a document."""
+    try:
+        return list_document_pages(
+            db=db,
+            document_id=document_id,
+            page=page,
+            page_size=page_size,
+            empty_only=empty_only,
+        )
+    except InvalidIdentifierError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except DocumentNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+
+
+@router.get("/{document_id}/pages/{page_number}", response_model=PageDetailResponse)
+def get_page_text(
+    document_id: str,
+    page_number: int,
+    db: Session = Depends(get_db),
+) -> PageDetailResponse:
+    """Retrieve extracted text for a specific 1-based page number."""
+    if page_number < 1:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Page number must be 1 or greater.",
+        )
+    try:
+        return get_document_page(
+            db=db,
+            document_id=document_id,
+            page_number=page_number,
+        )
+    except InvalidIdentifierError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except DocumentNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+
+
+@router.get("/{document_id}/tables", response_model=TableListResponse)
+def get_tables(
+    document_id: str,
+    page_number: int | None = Query(None, ge=1),
+    db: Session = Depends(get_db),
+) -> TableListResponse:
+    """Retrieve extracted tables for a document, optionally filtered by page."""
+    try:
+        return list_document_tables(
+            db=db,
+            document_id=document_id,
+            page_number=page_number,
+        )
+    except InvalidIdentifierError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except DocumentNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+
+
+@router.delete("/{document_id}", response_model=DocumentDeleteResponse)
+def remove_document(
+    document_id: str,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> DocumentDeleteResponse:
+    """Delete a document's stored file and cascading database records."""
+    try:
+        return delete_document(
+            db=db,
+            document_id=document_id,
+            storage_dir=settings.resolved_upload_dir,
+        )
+    except InvalidIdentifierError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except DocumentNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except (StorageDeletionError, DatabaseOperationError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
