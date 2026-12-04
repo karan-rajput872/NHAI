@@ -9,6 +9,7 @@ from app.core.authorization import require_document_access, require_project_acce
 from app.core.database import get_db
 from app.models.user import UserRecord
 from app.schemas.validation import (
+    RuleCatalogueResponse,
     ValidationCategory,
     ValidationListResponse,
     ValidationResultResponse,
@@ -24,6 +25,7 @@ from app.services.document_service import (
 )
 from app.services.project_service import ProjectAssociationError, ProjectNotFoundError
 from app.validation.validation_service import (
+    get_rule_catalogue,
     get_validation_result,
     get_validation_summary,
     list_validation_results,
@@ -31,6 +33,16 @@ from app.validation.validation_service import (
 )
 
 router = APIRouter(prefix="/documents", tags=["validation"])
+catalogue_router = APIRouter(prefix="/validation", tags=["validation"])
+
+
+@catalogue_router.get("/rules", response_model=RuleCatalogueResponse)
+def list_validation_rules(
+    current_user: UserRecord = Depends(get_current_active_user),
+) -> RuleCatalogueResponse:
+    """Return the active deterministic validation rule catalogue."""
+    _ = current_user
+    return get_rule_catalogue()
 
 
 @router.post(

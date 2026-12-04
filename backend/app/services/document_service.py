@@ -27,6 +27,7 @@ from app.document_processing.table_extractor import (
 )
 from app.models.document import DocumentRecord
 from app.models.page import DocumentPageRecord
+from app.models.storage_audit import StorageCleanupAuditRecord
 from app.models.table import DocumentTableRecord
 from app.schemas.document import (
     DocumentDeleteResponse,
@@ -42,10 +43,16 @@ from app.schemas.document import (
 from app.schemas.page import PageDetailResponse, PageListResponse, PageSummary
 from app.schemas.table import TableDataPayload, TableItem, TableListResponse
 from app.services.storage_service import (
+    StorageError,
     delete_stored_file,
     generate_storage_filename,
+    move_to_quarantine,
+    purge_quarantined_file,
+    resolve_safe_storage_path,
+    restore_from_quarantine,
     save_upload_bytes,
     save_upload_from_path,
+    track_active_storage_file,
 )
 
 logger = logging.getLogger(__name__)
@@ -113,6 +120,55 @@ def _validate_pdf_file_structure(pdf_path: Path | None, file_bytes: bytes | None
         raise PDFProcessingError(
             f"Unable to read PDF '{safe_name}'. The file may be corrupted or malformed."
         ) from None
+
+
+def _record_storage_failure_audit(
+    db: Session,
+    *,
+    action: str,
+    target_identifier: str,
+    original_filename: str,
+    quarantine_filename: str | None,
+    reason: str,
+    error_code: str,
+    error_detail: str | None,
+) -> None:
+    """Best-effort persistence of storage failure audit events without masking primary errors."""
+    logger.error(
+        "Storage operation failed action=%s target=%s file=%s code=%s detail=%s",
+        action,
+        target_identifier,
+        original_filename,
+        error_code,
+        error_detail,
+    )
+    now = datetime.now(timezone.utc)
+    try:
+        db.add(
+            StorageCleanupAuditRecord(
+                id=str(uuid.uuid4()),
+                operation_id=str(uuid.uuid4()),
+                actor_user_id=None,
+                action=action,
+                target_identifier=target_identifier,
+                original_filename=original_filename,
+                quarantine_filename=quarantine_filename,
+                file_size_bytes=None,
+                status="FAILED",
+                reason=reason,
+                error_code=error_code,
+                created_at=now,
+                completed_at=now,
+                audit_metadata={"detail": error_detail} if error_detail else None,
+            )
+        )
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception(
+            "Unable to persist storage failure audit record for target=%s",
+            target_identifier,
+        )
 
 
 def _extract_and_persist(
@@ -279,12 +335,34 @@ def _extract_and_persist(
         )
     except SQLAlchemyError as exc:
         db.rollback()
-        delete_stored_file(storage_dir, storage_filename)
+        deleted, rollback_err = delete_stored_file(storage_dir, storage_filename)
+        if not deleted:
+            _record_storage_failure_audit(
+                db,
+                action="UPLOAD_ROLLBACK",
+                target_identifier=document_id,
+                original_filename=storage_filename,
+                quarantine_filename=None,
+                reason="Upload rollback cleanup failed after database error.",
+                error_code="ROLLBACK_UNLINK_FAILED",
+                error_detail=rollback_err,
+            )
         logger.exception("Database error while persisting document_id=%s", document_id)
         raise DatabaseOperationError("Failed to persist document extraction results.") from exc
-    except Exception:
+    except Exception as exc:
         db.rollback()
-        delete_stored_file(storage_dir, storage_filename)
+        deleted, rollback_err = delete_stored_file(storage_dir, storage_filename)
+        if not deleted:
+            _record_storage_failure_audit(
+                db,
+                action="UPLOAD_ROLLBACK",
+                target_identifier=document_id,
+                original_filename=storage_filename,
+                quarantine_filename=None,
+                reason=f"Upload rollback cleanup failed after {type(exc).__name__}.",
+                error_code="ROLLBACK_UNLINK_FAILED",
+                error_detail=rollback_err,
+            )
         raise
 
 
@@ -313,23 +391,24 @@ def ingest_and_process_from_path(
 
     document_id = str(uuid.uuid4())
     storage_filename = generate_storage_filename(document_id)
-    stored_path = save_upload_from_path(storage_dir, storage_filename, temp_path)
+    with track_active_storage_file(storage_filename):
+        stored_path = save_upload_from_path(storage_dir, storage_filename, temp_path)
 
-    return _extract_and_persist(
-        db=db,
-        document_id=document_id,
-        storage_filename=storage_filename,
-        stored_path=stored_path,
-        safe_name=safe_name,
-        normalized_mime=normalized_mime,
-        file_size_bytes=file_size_bytes,
-        document_type=document_type,
-        storage_dir=storage_dir,
-        ocr_engine=active_ocr,
-        ocr_min_text_chars=min_chars,
-        owner_user_id=owner_user_id,
-        project_id=project_id,
-    )
+        return _extract_and_persist(
+            db=db,
+            document_id=document_id,
+            storage_filename=storage_filename,
+            stored_path=stored_path,
+            safe_name=safe_name,
+            normalized_mime=normalized_mime,
+            file_size_bytes=file_size_bytes,
+            document_type=document_type,
+            storage_dir=storage_dir,
+            ocr_engine=active_ocr,
+            ocr_min_text_chars=min_chars,
+            owner_user_id=owner_user_id,
+            project_id=project_id,
+        )
 
 
 def ingest_and_process_document(
@@ -353,19 +432,20 @@ def ingest_and_process_document(
 
     document_id = str(uuid.uuid4())
     storage_filename = generate_storage_filename(document_id)
-    stored_path = save_upload_bytes(storage_dir, storage_filename, file_bytes)
+    with track_active_storage_file(storage_filename):
+        stored_path = save_upload_bytes(storage_dir, storage_filename, file_bytes)
 
-    return _extract_and_persist(
-        db=db,
-        document_id=document_id,
-        storage_filename=storage_filename,
-        stored_path=stored_path,
-        safe_name=safe_name,
-        normalized_mime=normalized_mime,
-        file_size_bytes=len(file_bytes),
-        document_type=document_type,
-        storage_dir=storage_dir,
-    )
+        return _extract_and_persist(
+            db=db,
+            document_id=document_id,
+            storage_filename=storage_filename,
+            stored_path=stored_path,
+            safe_name=safe_name,
+            normalized_mime=normalized_mime,
+            file_size_bytes=len(file_bytes),
+            document_type=document_type,
+            storage_dir=storage_dir,
+        )
 
 
 def list_documents(
@@ -597,25 +677,66 @@ def delete_document(
     db: Session,
     document_id: str,
     storage_dir: Path,
+    quarantine_dir: Path | None = None,
 ) -> DocumentDeleteResponse:
-    """Delete a document's stored file and cascading database records safely."""
+    """Delete a document safely by staging its file in quarantine before DB commit."""
     doc = _get_document_or_raise(db, document_id)
-    storage_deleted, storage_err = delete_stored_file(
-        storage_dir,
-        doc.storage_filename,
-    )
-    if not storage_deleted:
+    effective_quarantine_dir = quarantine_dir or (storage_dir / ".quarantine")
+    staged_q_name: str | None = None
+
+    try:
+        candidate_path = resolve_safe_storage_path(storage_dir, doc.storage_filename)
+        if candidate_path.exists():
+            staged_q_name, _, _ = move_to_quarantine(
+                storage_dir=storage_dir,
+                quarantine_dir=effective_quarantine_dir,
+                storage_filename=doc.storage_filename,
+            )
+    except StorageError as exc:
         raise StorageDeletionError(
-            storage_err or "Unable to delete stored document file."
-        )
+            str(exc) or "Unable to stage stored document file for deletion."
+        ) from exc
 
     try:
         db.delete(doc)
         db.commit()
     except SQLAlchemyError as exc:
         db.rollback()
+        if staged_q_name is not None:
+            try:
+                restore_from_quarantine(
+                    quarantine_dir=effective_quarantine_dir,
+                    storage_dir=storage_dir,
+                    quarantine_filename=staged_q_name,
+                    target_filename=doc.storage_filename,
+                )
+            except StorageError as restore_exc:
+                _record_storage_failure_audit(
+                    db,
+                    action="DELETE_ROLLBACK_RESTORE",
+                    target_identifier=doc.id,
+                    original_filename=doc.storage_filename,
+                    quarantine_filename=staged_q_name,
+                    reason="Failed to restore staged file after DB delete commit error.",
+                    error_code="RESTORE_AFTER_DB_FAILURE_FAILED",
+                    error_detail=str(restore_exc),
+                )
         logger.exception("Database error while deleting document_id=%s", document_id)
         raise DatabaseOperationError("Failed to delete document record.") from exc
+
+    if staged_q_name is not None:
+        purged, purge_err = purge_quarantined_file(effective_quarantine_dir, staged_q_name)
+        if not purged:
+            _record_storage_failure_audit(
+                db,
+                action="DOCUMENT_DELETE_PURGE",
+                target_identifier=doc.id,
+                original_filename=doc.storage_filename,
+                quarantine_filename=staged_q_name,
+                reason="Document deleted from DB, but purging staged quarantine file failed.",
+                error_code="QUARANTINE_PURGE_FAILED",
+                error_detail=purge_err,
+            )
 
     return DocumentDeleteResponse(
         document_id=doc.id,

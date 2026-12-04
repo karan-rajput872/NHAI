@@ -179,8 +179,93 @@ STANDARDS_COLUMNS: set[str] = {
     "updated_at",
 }
 
-KNOWN_APP_TABLES = set(CORE_TABLES_0001.keys()) | {"projects", "standards_sources", "users", "project_memberships"}
-HEAD_REVISION = "0005_phase_f_authentication_rbac"
+KNOWN_APP_TABLES = set(CORE_TABLES_0001.keys()) | {
+    "projects",
+    "standards_sources",
+    "users",
+    "project_memberships",
+    "storage_cleanup_audits",
+    "storage_quarantine_items",
+    "finding_reviews",
+    "finding_review_actions",
+    "project_risks",
+    "risk_assessments",
+    "risk_actions",
+    "risk_correlation_groups",
+    "risk_trend_events",
+    "risk_explanations",
+}
+HEAD_REVISION = "0009_phase_j_engineering_intelligence"
+
+FINDING_REVIEWS_COLUMNS: set[str] = {
+    "id",
+    "project_id",
+    "primary_document_id",
+    "validation_result_id",
+    "finding_fingerprint",
+    "rule_id",
+    "rule_version",
+    "validation_category",
+    "status",
+    "latest_decision",
+    "assigned_to_user_id",
+    "created_by_user_id",
+    "version",
+    "target_due_date",
+    "finding_snapshot",
+    "created_at",
+    "updated_at",
+    "resolved_at",
+}
+
+FINDING_REVIEW_ACTIONS_COLUMNS: set[str] = {
+    "id",
+    "review_id",
+    "actor_user_id",
+    "action_type",
+    "previous_status",
+    "new_status",
+    "decision",
+    "justification",
+    "previous_assignee_id",
+    "new_assignee_id",
+    "evidence_references",
+    "created_at",
+}
+
+STORAGE_AUDIT_COLUMNS: set[str] = {
+    "id",
+    "operation_id",
+    "actor_user_id",
+    "action",
+    "target_identifier",
+    "original_filename",
+    "quarantine_filename",
+    "file_size_bytes",
+    "status",
+    "reason",
+    "error_code",
+    "created_at",
+    "completed_at",
+    "audit_metadata",
+}
+
+STORAGE_QUARANTINE_COLUMNS: set[str] = {
+    "id",
+    "operation_id",
+    "original_filename",
+    "original_relative_location",
+    "quarantine_filename",
+    "file_size_bytes",
+    "original_mtime",
+    "quarantined_at",
+    "reason",
+    "related_document_id",
+    "state",
+    "restored_at",
+    "purged_at",
+    "actor_user_id",
+}
 
 USERS_COLUMNS: set[str] = {
     "id",
@@ -237,7 +322,55 @@ def _build_revision_specs() -> list[tuple[str, dict[str, set[str]]]]:
     spec_0005["projects"].add("owner_user_id")
     spec_0005["documents"].add("owner_user_id")
 
+    spec_0006 = {t: set(cols) for t, cols in spec_0005.items()}
+    spec_0006["storage_cleanup_audits"] = set(STORAGE_AUDIT_COLUMNS)
+    spec_0006["storage_quarantine_items"] = set(STORAGE_QUARANTINE_COLUMNS)
+
+    spec_0007 = {t: set(cols) for t, cols in spec_0006.items()}
+    spec_0007["finding_reviews"] = set(FINDING_REVIEWS_COLUMNS)
+    spec_0007["finding_review_actions"] = set(FINDING_REVIEW_ACTIONS_COLUMNS)
+
+    spec_0009 = {t: set(cols) for t, cols in spec_0007.items()}
+    spec_0009["project_risks"] = {
+        "id", "project_id", "finding_review_id", "validation_result_id", "primary_document_id",
+        "risk_fingerprint", "title", "description", "risk_category", "status", "system_score",
+        "system_priority", "human_priority_override", "effective_priority", "risk_model_version",
+        "evidence_confidence", "assigned_to_user_id", "created_by_user_id", "target_due_date",
+        "mitigation_notes", "version", "source_finding_ids", "source_document_ids",
+        "source_references", "first_detected_at", "last_detected_at", "last_assessed_at",
+        "resolved_at", "closed_at",
+    }
+    spec_0009["risk_assessments"] = {
+        "id", "risk_id", "project_id", "risk_model_version", "risk_score", "risk_level",
+        "severity_score", "impact_score", "recurrence_count", "confidence_score", "scope_count",
+        "review_state_at_assessment", "human_override_at_assessment", "calculation_explanation",
+        "source_finding_ids", "source_document_ids", "assessed_at",
+    }
+    spec_0009["risk_actions"] = {
+        "id", "risk_id", "actor_user_id", "action_type", "previous_status", "new_status",
+        "previous_priority", "new_priority", "previous_assignee_id", "new_assignee_id",
+        "justification", "created_at",
+    }
+    spec_0009["risk_correlation_groups"] = {
+        "id", "project_id", "correlation_key", "match_classification", "algorithm_version",
+        "confidence", "matching_dimensions", "matching_rationale", "related_risk_ids",
+        "related_finding_ids", "source_document_ids", "first_observed_at", "last_observed_at",
+    }
+    spec_0009["risk_trend_events"] = {
+        "id", "project_id", "risk_id", "event_type", "risk_model_version", "previous_level",
+        "new_level", "previous_score", "new_score", "details", "recorded_at",
+    }
+    spec_0009["risk_explanations"] = {
+        "id", "risk_id", "project_id", "provider", "is_ai_generated", "approval_status",
+        "explanation_text", "structured_context", "created_by_user_id", "approved_by_user_id",
+        "approval_note", "created_at", "reviewed_at",
+    }
+
     return [
+        ("0009_phase_j_engineering_intelligence", spec_0009),
+        ("0008_phase_i_residual_hardening", spec_0007),
+        ("0007_phase_i_review_workflow", spec_0007),
+        ("0006_phase_g_storage_audit", spec_0006),
         ("0005_phase_f_authentication_rbac", spec_0005),
         ("0004_phase_d_layout_metadata", spec_0004),
         ("0003_phase_c_standards_and_validation_project", spec_0003),

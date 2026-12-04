@@ -282,3 +282,137 @@ class StructureChainageConsistencyRule(ValidationRule):
             ]
 
         return findings
+
+
+class ChainageProjectLengthConsistencyRule(ValidationRule):
+    """Compare total chainage span (end - start) against extracted project length."""
+
+    rule_id = "VAL-CH-003"
+    rule_name = "Chainage Span vs Project Length Consistency"
+    description = (
+        "Compares overall project chainage span against extracted project_length "
+        "in metres across sections and documents."
+    )
+    category = "chainage"
+    domain = "road_geometry"
+    rule_kind = "CONSISTENCY"
+    applicable_entity_types = ("chainage", "project_metadata", "road_geometry")
+    required_fields = ("chainage_range", "project_length")
+    tolerance = "10 m"
+
+    def evaluate(
+        self,
+        entities: list[ExtractedEntityRecord],
+        context: ValidationContext,
+    ) -> list[ValidationFindingCandidate]:
+        ranges = [
+            e
+            for e in entities
+            if e.entity_type == "chainage"
+            and e.entity_subtype == "chainage_range"
+            and (e.attributes or {}).get("start_m") is not None
+            and (e.attributes or {}).get("end_m") is not None
+        ]
+        lengths = [
+            e
+            for e in entities
+            if (e.entity_type == "project_metadata" and e.entity_subtype == "project_length")
+            or (e.entity_type == "road_geometry" and e.field_name == "road_length")
+        ]
+
+        if not ranges or not lengths:
+            return [
+                make_not_evaluated(
+                    self,
+                    "Requires both a normalized chainage_range and an extracted project_length/road_length.",
+                    entities=ranges + lengths,
+                )
+            ]
+
+        from app.validation.comparison import convert_to_canonical_unit
+
+        span_start = min(float((e.attributes or {})["start_m"]) for e in ranges)
+        span_end = max(float((e.attributes or {})["end_m"]) for e in ranges)
+        chainage_span_m = span_end - span_start
+        if chainage_span_m <= 0:
+            return [
+                ValidationFindingCandidate(
+                    rule_id=self.rule_id,
+                    rule_name=self.rule_name,
+                    validation_category=self.category,
+                    validation_status="REVIEW_REQUIRED",
+                    summary="Chainage span is non-positive; cannot compare against project length.",
+                    explanation=f"Computed overall chainage span {span_start:g} m to {span_end:g} m is <= 0.",
+                    observed_value=f"{chainage_span_m:g} m",
+                    tolerance=f"{max(10, context.chainage_tolerance_m)} m",
+                    source_entity_ids=[e.id for e in ranges],
+                    source_references=[build_source_reference(e) for e in ranges],
+                    rule_version=self.rule_version,
+                )
+            ]
+
+        tol_m = max(10.0, float(context.chainage_tolerance_m))
+        findings: list[ValidationFindingCandidate] = []
+        for len_ent in lengths:
+            conv = convert_to_canonical_unit(len_ent.normalized_value, len_ent.normalized_unit)
+            if conv is None or conv[1] != "metres":
+                findings.append(
+                    ValidationFindingCandidate(
+                        rule_id=self.rule_id,
+                        rule_name=self.rule_name,
+                        validation_category=self.category,
+                        validation_status="REVIEW_REQUIRED",
+                        summary="Extracted project length lacks a convertible length unit.",
+                        explanation="Cannot compare project length against chainage span without metre normalization.",
+                        observed_value=f"{len_ent.raw_value} ({len_ent.normalized_unit or 'no unit'})",
+                        tolerance=f"{tol_m:g} m",
+                        source_entity_ids=[len_ent.id],
+                        source_references=[build_source_reference(len_ent)],
+                        rule_version=self.rule_version,
+                    )
+                )
+                continue
+
+            length_m = conv[0]
+            diff_m = abs(chainage_span_m - length_m)
+            involved = ranges + [len_ent]
+            refs = [build_source_reference(e) for e in involved]
+            ids = [e.id for e in involved]
+
+            if diff_m <= tol_m:
+                findings.append(
+                    ValidationFindingCandidate(
+                        rule_id=self.rule_id,
+                        rule_name=self.rule_name,
+                        validation_category=self.category,
+                        validation_status="PASS",
+                        summary=f"Project length ({length_m:g} m) matches chainage span ({chainage_span_m:g} m).",
+                        explanation="Normalized project length agrees with overall chainage span within tolerance.",
+                        expected_value=f"{chainage_span_m:g} m",
+                        observed_value=f"{length_m:g} m",
+                        difference=f"{diff_m:g} m",
+                        tolerance=f"{tol_m:g} m",
+                        source_entity_ids=ids,
+                        source_references=refs,
+                        rule_version=self.rule_version,
+                    )
+                )
+            else:
+                findings.append(
+                    ValidationFindingCandidate(
+                        rule_id=self.rule_id,
+                        rule_name=self.rule_name,
+                        validation_category=self.category,
+                        validation_status="FAIL",
+                        summary=f"Project length ({length_m:g} m) differs from chainage span ({chainage_span_m:g} m) by {diff_m:g} m.",
+                        explanation="Extracted project/road length does not match the overall chainage span (end - start).",
+                        expected_value=f"{chainage_span_m:g} m",
+                        observed_value=f"{length_m:g} m",
+                        difference=f"{diff_m:g} m",
+                        tolerance=f"{tol_m:g} m",
+                        source_entity_ids=ids,
+                        source_references=refs,
+                        rule_version=self.rule_version,
+                    )
+                )
+        return findings

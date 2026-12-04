@@ -28,7 +28,15 @@ from app.schemas.project import (
     ProjectUpdate,
     ProjectValidationRequest,
 )
-from app.schemas.validation import ValidationRunRequest, ValidationRunResponse
+from app.schemas.validation import (
+    ProjectReviewRequiredResponse,
+    ProjectValidationListResponse,
+    ProjectValidationSummaryResponse,
+    ValidationCategory,
+    ValidationRunRequest,
+    ValidationRunResponse,
+    ValidationStatus,
+)
 from app.services.document_service import (
     DatabaseOperationError,
     DocumentNotFoundError,
@@ -52,7 +60,12 @@ from app.services.project_service import (
     transfer_project_ownership,
     update_project,
 )
-from app.validation.validation_service import run_document_validation
+from app.validation.validation_service import (
+    get_project_validation_summary,
+    list_project_review_required_findings,
+    list_project_validation_results,
+    run_document_validation,
+)
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
@@ -327,3 +340,56 @@ async def validate_project_documents_endpoint(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=str(exc),
         ) from exc
+
+
+@router.get("/{project_id}/validations", response_model=ProjectValidationListResponse)
+def list_project_validations_endpoint(
+    project_id: str,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=200),
+    validation_category: ValidationCategory | None = Query(None),
+    validation_status: ValidationStatus | None = Query(None),
+    rule_id: str | None = Query(None, max_length=64),
+    current_user: UserRecord = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+) -> ProjectValidationListResponse:
+    """List all validation results scoped to an authorized project."""
+    proj = require_project_access(db, current_user, project_id, write=False)
+    return list_project_validation_results(
+        db=db,
+        project_id=proj.id,
+        page=page,
+        page_size=page_size,
+        validation_category=validation_category,
+        validation_status=validation_status,
+        rule_id=rule_id,
+    )
+
+
+@router.get("/{project_id}/validations/summary", response_model=ProjectValidationSummaryResponse)
+def get_project_validation_summary_endpoint(
+    project_id: str,
+    current_user: UserRecord = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+) -> ProjectValidationSummaryResponse:
+    """Return aggregated validation counts across all documents in an authorized project."""
+    proj = require_project_access(db, current_user, project_id, write=False)
+    return get_project_validation_summary(db=db, project_id=proj.id)
+
+
+@router.get("/{project_id}/validations/review-required", response_model=ProjectReviewRequiredResponse)
+def list_project_review_required_endpoint(
+    project_id: str,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=200),
+    current_user: UserRecord = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+) -> ProjectReviewRequiredResponse:
+    """List REVIEW_REQUIRED findings across all documents in an authorized project."""
+    proj = require_project_access(db, current_user, project_id, write=False)
+    return list_project_review_required_findings(
+        db=db,
+        project_id=proj.id,
+        page=page,
+        page_size=page_size,
+    )

@@ -48,6 +48,7 @@ class ValidationContext:
 
 def build_source_reference(entity: ExtractedEntityRecord) -> dict:
     """Build a standardized provenance dict from an ExtractedEntityRecord."""
+    attrs = entity.attributes or {}
     return {
         "entity_id": entity.id,
         "document_id": entity.document_id,
@@ -57,7 +58,10 @@ def build_source_reference(entity: ExtractedEntityRecord) -> dict:
         "field_name": entity.field_name,
         "raw_value": entity.raw_value,
         "normalized_value": entity.normalized_value,
+        "original_unit": attrs.get("original_unit") or attrs.get("unit") or entity.normalized_unit,
         "normalized_unit": entity.normalized_unit,
+        "extraction_method": entity.extraction_method,
+        "confidence": float(entity.confidence) if entity.confidence is not None else None,
         "source_text": entity.source_text,
     }
 
@@ -120,6 +124,16 @@ def build_evaluation_trace(
         or attrs.get("clause_reference"),
         "applicability_status": applicability_status,
         "applicability_reason": applicability_reason,
+        "validation_scope": (
+            "cross_document"
+            if len({r.get("document_id") for r in (finding.source_references or []) if r.get("document_id")}) > 1
+            else ("project_wide" if len(context.compared_document_ids) > 1 else "single_document")
+        ),
+        "primary_document_id": context.primary_document_id,
+        "compared_document_ids": list(context.compared_document_ids),
+        "contributing_document_ids": sorted(
+            {r.get("document_id") for r in (finding.source_references or []) if r.get("document_id")}
+        ),
         "inputs_used": [
             {
                 "entity_id": r.get("entity_id"),
@@ -128,7 +142,10 @@ def build_evaluation_trace(
                 "field_name": r.get("field_name"),
                 "raw_value": r.get("raw_value"),
                 "normalized_value": r.get("normalized_value"),
+                "original_unit": r.get("original_unit"),
                 "normalized_unit": r.get("normalized_unit"),
+                "extraction_method": r.get("extraction_method"),
+                "confidence": r.get("confidence"),
             }
             for r in (finding.source_references or [])
         ],

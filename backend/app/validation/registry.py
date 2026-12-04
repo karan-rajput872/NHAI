@@ -37,6 +37,25 @@ class RuleRegistry:
         source_snapshot: dict | None = None,
     ) -> ValidationFindingCandidate:
         attrs = dict(finding.attributes or {})
+        contributing_docs = sorted(
+            {
+                r.get("document_id")
+                for r in (finding.source_references or [])
+                if r.get("document_id")
+            }
+        )
+        if len(contributing_docs) > 1:
+            scope = "cross_document"
+        elif len(context.compared_document_ids) > 1:
+            scope = "project_wide"
+        else:
+            scope = "single_document"
+
+        attrs.setdefault("validation_scope", scope)
+        attrs.setdefault("primary_document_id", context.primary_document_id)
+        attrs.setdefault("compared_document_ids", list(context.compared_document_ids))
+        attrs.setdefault("contributing_document_ids", contributing_docs)
+
         if "evaluation_trace" not in attrs:
             attrs["evaluation_trace"] = build_evaluation_trace(
                 rule=rule,
@@ -48,7 +67,7 @@ class RuleRegistry:
                 applicability_reason=applicability_reason,
                 source_snapshot=source_snapshot,
             )
-            finding.attributes = attrs
+        finding.attributes = attrs
         return finding
 
     def run_all(

@@ -4,7 +4,7 @@ from collections import Counter
 from datetime import datetime, timezone
 import logging
 import math
-from sqlalchemy import asc, delete, func, select
+from sqlalchemy import and_, asc, delete, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -15,6 +15,11 @@ from app.models.project import ProjectRecord
 from app.models.standard_source import StandardSourceRecord
 from app.models.validation_result import ValidationResultRecord
 from app.schemas.validation import (
+    ProjectReviewRequiredResponse,
+    ProjectValidationListResponse,
+    ProjectValidationSummaryResponse,
+    RuleCatalogueResponse,
+    RuleMetadataResponse,
     ValidationCategory,
     ValidationListResponse,
     ValidationResultResponse,
@@ -29,34 +34,60 @@ from app.services.document_service import (
     validate_uuid,
 )
 from app.services.project_service import ProjectAssociationError, ProjectNotFoundError
+from app.services.review_service import relink_reviews_after_revalidation
 from app.validation.base import ValidationContext
-from app.validation.boq_rules import BOQArithmeticRule, BOQConsistencyRule
+from app.validation.boq_rules import (
+    BOQArithmeticRule,
+    BOQConsistencyRule,
+    BOQDuplicateItemConsistencyRule,
+)
 from app.validation.chainage_rules import (
+    ChainageProjectLengthConsistencyRule,
     ChainageRangeConsistencyRule,
     StructureChainageConsistencyRule,
 )
-from app.validation.cost_rules import CostEstimateConsistencyRule
-from app.validation.geometry_rules import RoadGeometryConsistencyRule
-from app.validation.pavement_rules import PavementThicknessConsistencyRule
+from app.validation.cost_rules import (
+    BOQCostEstimateReconciliationRule,
+    CostEstimateConsistencyRule,
+)
+from app.validation.drainage_rules import DrainageInventoryConsistencyRule
+from app.validation.geometry_rules import (
+    CrossSectionWidthCompositionRule,
+    RoadGeometryConsistencyRule,
+)
+from app.validation.pavement_rules import (
+    PavementThicknessConsistencyRule,
+    PavementTotalThicknessArithmeticRule,
+)
 from app.validation.registry import RuleRegistry
 from app.validation.requirement_rules import ExplicitEngineeringRequirementRule
-from app.validation.structure_rules import StructureDimensionConsistencyRule
+from app.validation.structure_rules import (
+    StructureDimensionConsistencyRule,
+    StructureMatchReconciliationRule,
+)
 
 logger = logging.getLogger(__name__)
 
 
 def build_default_registry() -> RuleRegistry:
-    """Create the default Stage 4 rule registry."""
+    """Create the default Stage 4 + Phase H rule registry."""
     return RuleRegistry(
         [
             ChainageRangeConsistencyRule(),
             StructureChainageConsistencyRule(),
+            ChainageProjectLengthConsistencyRule(),
             RoadGeometryConsistencyRule(),
+            CrossSectionWidthCompositionRule(),
             PavementThicknessConsistencyRule(),
+            PavementTotalThicknessArithmeticRule(),
             StructureDimensionConsistencyRule(),
+            StructureMatchReconciliationRule(),
+            DrainageInventoryConsistencyRule(),
             BOQConsistencyRule(),
             BOQArithmeticRule(),
+            BOQDuplicateItemConsistencyRule(),
             CostEstimateConsistencyRule(),
+            BOQCostEstimateReconciliationRule(),
             ExplicitEngineeringRequirementRule(),
         ]
     )
@@ -185,6 +216,12 @@ def run_document_validation(
         )
         if records:
             db.add_all(records)
+            db.flush()
+            relink_reviews_after_revalidation(
+                db,
+                project_id=active_project_id,
+                new_records=records,
+            )
         db.commit()
     except SQLAlchemyError as exc:
         db.rollback()
@@ -301,3 +338,183 @@ def get_validation_result(
         raise DocumentNotFoundError("Validation result not found for this document.")
 
     return ValidationResultResponse.model_validate(row)
+
+
+def get_rule_catalogue(registry: RuleRegistry | None = None) -> RuleCatalogueResponse:
+    """Return metadata for all registered validation rules."""
+    active_registry = registry or build_default_registry()
+    items = [
+        RuleMetadataResponse(
+            rule_id=rule.rule_id,
+            rule_name=rule.rule_name,
+            rule_version=rule.rule_version,
+            domain=rule.domain,
+            category=rule.category,
+            rule_kind=rule.rule_kind,
+            description=rule.description,
+            tolerance=rule.tolerance,
+            applicable_entity_types=list(rule.applicable_entity_types),
+            required_fields=list(rule.required_fields),
+            applicable_document_types=list(rule.applicable_document_types),
+            required_source_ids=list(rule.required_source_ids),
+            is_active=bool(getattr(rule, "is_active", True)),
+        )
+        for rule in active_registry.rules
+    ]
+    return RuleCatalogueResponse(total_rules=len(items), rules=items)
+
+
+def _project_results_filter(project_id: str, doc_ids: list[str]):
+    """Scope project queries to explicit project_id or unassigned project docs only."""
+    if doc_ids:
+        return or_(
+            ValidationResultRecord.project_id == project_id,
+            and_(
+                ValidationResultRecord.project_id.is_(None),
+                ValidationResultRecord.document_id.in_(doc_ids),
+            ),
+        )
+    return ValidationResultRecord.project_id == project_id
+
+
+def get_project_validation_summary(
+    db: Session,
+    project_id: str,
+) -> ProjectValidationSummaryResponse:
+    """Return aggregated validation status and category counts across all project documents."""
+    norm_proj_id = validate_uuid(project_id)
+    proj = db.get(ProjectRecord, norm_proj_id)
+    if proj is None:
+        raise ProjectNotFoundError("Project not found.")
+
+    doc_ids = list(
+        db.scalars(
+            select(DocumentRecord.id).where(DocumentRecord.project_id == proj.id)
+        ).all()
+    )
+    rows = db.execute(
+        select(
+            ValidationResultRecord.document_id,
+            ValidationResultRecord.validation_status,
+            ValidationResultRecord.validation_category,
+            ValidationResultRecord.evaluated_at,
+        ).where(_project_results_filter(proj.id, doc_ids))
+    ).all()
+
+    return ProjectValidationSummaryResponse(
+        project_id=proj.id,
+        project_name=proj.name,
+        total_documents=len(doc_ids),
+        validated_documents=len({r[0] for r in rows}),
+        total_results=len(rows),
+        counts_by_status=dict(Counter(r[1] for r in rows)),
+        counts_by_category=dict(Counter(r[2] for r in rows)),
+        last_evaluated_at=max((r[3] for r in rows), default=None),
+    )
+
+
+def list_project_validation_results(
+    db: Session,
+    project_id: str,
+    *,
+    page: int = 1,
+    page_size: int = 25,
+    validation_category: ValidationCategory | None = None,
+    validation_status: ValidationStatus | None = None,
+    rule_id: str | None = None,
+) -> ProjectValidationListResponse:
+    """List validation results scoped to an authorized project."""
+    norm_proj_id = validate_uuid(project_id)
+    proj = db.get(ProjectRecord, norm_proj_id)
+    if proj is None:
+        raise ProjectNotFoundError("Project not found.")
+
+    doc_ids = list(
+        db.scalars(
+            select(DocumentRecord.id).where(DocumentRecord.project_id == proj.id)
+        ).all()
+    )
+    filters = [_project_results_filter(proj.id, doc_ids)]
+    if validation_category is not None:
+        filters.append(ValidationResultRecord.validation_category == validation_category.value)
+    if validation_status is not None:
+        filters.append(ValidationResultRecord.validation_status == validation_status.value)
+    if rule_id and rule_id.strip():
+        filters.append(ValidationResultRecord.rule_id == rule_id.strip())
+
+    total_records = int(
+        db.scalar(select(func.count(ValidationResultRecord.id)).where(*filters)) or 0
+    )
+    rows = list(
+        db.scalars(
+            select(ValidationResultRecord)
+            .where(*filters)
+            .order_by(
+                asc(ValidationResultRecord.validation_category),
+                asc(ValidationResultRecord.rule_id),
+                asc(ValidationResultRecord.id),
+            )
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        ).all()
+    )
+    total_pages = max(1, math.ceil(total_records / page_size)) if total_records > 0 else 0
+    return ProjectValidationListResponse(
+        project_id=proj.id,
+        project_name=proj.name,
+        items=[ValidationResultResponse.model_validate(r) for r in rows],
+        total_records=total_records,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+    )
+
+
+def list_project_review_required_findings(
+    db: Session,
+    project_id: str,
+    *,
+    page: int = 1,
+    page_size: int = 25,
+) -> ProjectReviewRequiredResponse:
+    """List REVIEW_REQUIRED validation findings across all documents in a project."""
+    norm_proj_id = validate_uuid(project_id)
+    proj = db.get(ProjectRecord, norm_proj_id)
+    if proj is None:
+        raise ProjectNotFoundError("Project not found.")
+
+    doc_ids = list(
+        db.scalars(
+            select(DocumentRecord.id).where(DocumentRecord.project_id == proj.id)
+        ).all()
+    )
+    filters = [
+        _project_results_filter(proj.id, doc_ids),
+        ValidationResultRecord.validation_status == ValidationStatus.REVIEW_REQUIRED.value,
+    ]
+    total_records = int(
+        db.scalar(select(func.count(ValidationResultRecord.id)).where(*filters)) or 0
+    )
+    rows = list(
+        db.scalars(
+            select(ValidationResultRecord)
+            .where(*filters)
+            .order_by(
+                asc(ValidationResultRecord.validation_category),
+                asc(ValidationResultRecord.rule_id),
+                asc(ValidationResultRecord.id),
+            )
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        ).all()
+    )
+    total_pages = max(1, math.ceil(total_records / page_size)) if total_records > 0 else 0
+    return ProjectReviewRequiredResponse(
+        project_id=proj.id,
+        project_name=proj.name,
+        items=[ValidationResultResponse.model_validate(r) for r in rows],
+        total_records=total_records,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+    )

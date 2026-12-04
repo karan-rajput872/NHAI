@@ -331,6 +331,7 @@ def remove_document(
             db=db,
             document_id=doc.id,
             storage_dir=settings.resolved_upload_dir,
+            quarantine_dir=settings.resolved_quarantine_dir,
         )
     except InvalidIdentifierError as exc:
         raise HTTPException(

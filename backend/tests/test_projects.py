@@ -258,7 +258,9 @@ def test_project_level_cross_document_validation_and_safety(
         assert set(val_data["compared_document_ids"]) == {d1, d2}
 
         # Geometry mismatch between d1 (7.0 m) and d2 (7.5 m) must be flagged with source_references from both docs
-        results = client.get(f"/api/v1/documents/{d1}/validations?validation_category=geometry").json()["items"]
+        results = client.get(
+            f"/api/v1/documents/{d1}/validations?validation_category=geometry&rule_id=VAL-GEO-001"
+        ).json()["items"]
         assert len(results) == 1
         assert results[0]["validation_status"] == "FAIL"
         ref_doc_ids = {r["document_id"] for r in results[0]["source_references"]}

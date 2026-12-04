@@ -81,6 +81,11 @@ class Settings(BaseSettings):
     sql_echo: bool = False
     db_auto_init: bool | None = None
     upload_storage_dir: str = "data/uploads"
+    storage_quarantine_dir: str = ""
+    storage_orphan_grace_period_hours: int = Field(default=72, ge=0, le=8760)
+    storage_quarantine_retention_days: int = Field(default=30, ge=0, le=3650)
+    storage_cleanup_enabled: bool = False
+    storage_max_audit_items: int = Field(default=500, ge=1, le=10000)
     ocr_enabled: bool = True
     tesseract_cmd: str = ""
     ocr_languages: str = "eng"
@@ -174,6 +179,17 @@ class Settings(BaseSettings):
             upload_path = BACKEND_ROOT / upload_path
         upload_path.mkdir(parents=True, exist_ok=True)
         return upload_path
+
+    @property
+    def resolved_quarantine_dir(self) -> Path:
+        if self.storage_quarantine_dir.strip():
+            q_path = Path(self.storage_quarantine_dir.strip())
+            if not q_path.is_absolute():
+                q_path = BACKEND_ROOT / q_path
+        else:
+            q_path = self.resolved_upload_dir / ".quarantine"
+        q_path.mkdir(parents=True, exist_ok=True)
+        return q_path
 
     @property
     def should_auto_init_db(self) -> bool:

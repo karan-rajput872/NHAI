@@ -78,11 +78,14 @@ def init_db(target_engine: Engine | None = None) -> None:
     """Create all database tables and apply safe additive schema migrations if needed."""
     import app.models.document  # noqa: F401
     import app.models.extracted_entity  # noqa: F401
+    import app.models.finding_review  # noqa: F401
     import app.models.observation  # noqa: F401
     import app.models.page  # noqa: F401
     import app.models.project  # noqa: F401
     import app.models.project_membership  # noqa: F401
+    import app.models.risk_intelligence  # noqa: F401
     import app.models.standard_source  # noqa: F401
+    import app.models.storage_audit  # noqa: F401
     import app.models.table  # noqa: F401
     import app.models.user  # noqa: F401
     import app.models.validation_result  # noqa: F401
@@ -165,6 +168,32 @@ def init_db(target_engine: Engine | None = None) -> None:
                 conn.execute(
                     text("ALTER TABLE document_pages ADD COLUMN layout_metadata JSON")
                 )
+
+    if active_engine.dialect.name == "sqlite" and inspector.has_table("finding_review_actions"):
+        with active_engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    CREATE TRIGGER IF NOT EXISTS trg_finding_review_actions_no_update
+                    BEFORE UPDATE ON finding_review_actions
+                    BEGIN
+                        SELECT RAISE(ABORT, 'finding_review_actions is append-only and cannot be updated.');
+                    END;
+                    """
+                )
+            )
+            conn.execute(
+                text(
+                    """
+                    CREATE TRIGGER IF NOT EXISTS trg_finding_review_actions_no_delete
+                    BEFORE DELETE ON finding_review_actions
+                    WHEN EXISTS (SELECT 1 FROM finding_reviews WHERE id = OLD.review_id)
+                    BEGIN
+                        SELECT RAISE(ABORT, 'finding_review_actions is append-only and cannot be deleted directly.');
+                    END;
+                    """
+                )
+            )
 
 
 def bootstrap_fresh_dev_db_if_empty(target_engine: Engine | None = None) -> str:

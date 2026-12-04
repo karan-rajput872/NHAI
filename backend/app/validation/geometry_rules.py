@@ -150,3 +150,155 @@ class RoadGeometryConsistencyRule(ValidationRule):
                 )
 
         return findings
+
+
+class CrossSectionWidthCompositionRule(ValidationRule):
+    """Verify geometric composition between carriageway_width, lane_width, and number_of_lanes."""
+
+    rule_id = "VAL-GEO-002"
+    rule_name = "Cross-Section Width Composition Consistency"
+    description = (
+        "Checks arithmetic consistency between carriageway_width and "
+        "number_of_lanes * lane_width when all three parameters are extracted."
+    )
+    category = "geometry"
+    domain = "road_geometry"
+    rule_kind = "CONSISTENCY"
+    applicable_entity_types = ("road_geometry",)
+    required_fields = ("carriageway_width", "lane_width", "number_of_lanes")
+    tolerance = "0.05 m"
+
+    def evaluate(
+        self,
+        entities: list[ExtractedEntityRecord],
+        context: ValidationContext,
+    ) -> list[ValidationFindingCandidate]:
+        geo = [e for e in entities if e.entity_type == "road_geometry"]
+        cws = [e for e in geo if e.field_name == "carriageway_width"]
+        lws = [e for e in geo if e.field_name == "lane_width"]
+        lanes = [e for e in geo if e.field_name == "number_of_lanes"]
+
+        if not cws or not lws or not lanes:
+            return [
+                make_not_evaluated(
+                    self,
+                    "Requires carriageway_width, lane_width, and number_of_lanes to verify cross-section width composition.",
+                    entities=cws + lws + lanes,
+                )
+            ]
+
+        cw_conv = [
+            (e, convert_to_canonical_unit(e.normalized_value, e.normalized_unit))
+            for e in cws
+        ]
+        lw_conv = [
+            (e, convert_to_canonical_unit(e.normalized_value, e.normalized_unit))
+            for e in lws
+        ]
+        lane_conv = [
+            (e, convert_to_canonical_unit(e.normalized_value, e.normalized_unit))
+            for e in lanes
+        ]
+
+        valid_cw = [(e, c[0]) for e, c in cw_conv if c is not None and c[1] == "metres"]
+        valid_lw = [(e, c[0]) for e, c in lw_conv if c is not None and c[1] == "metres"]
+        valid_lanes = [(e, c[0]) for e, c in lane_conv if c is not None and c[1] == "lanes"]
+
+        involved = cws + lws + lanes
+        refs = [build_source_reference(e) for e in involved]
+        ids = [e.id for e in involved]
+
+        if not valid_cw or not valid_lw or not valid_lanes:
+            return [
+                ValidationFindingCandidate(
+                    rule_id=self.rule_id,
+                    rule_name=self.rule_name,
+                    validation_category=self.category,
+                    validation_status="REVIEW_REQUIRED",
+                    summary="Cross-section width parameters lack compatible normalized units.",
+                    explanation="Cannot verify carriageway_width = number_of_lanes * lane_width without metre and lane normalization.",
+                    tolerance=self.tolerance,
+                    source_entity_ids=ids,
+                    source_references=refs,
+                    rule_version=self.rule_version,
+                )
+            ]
+
+        cw_vals = {round(v, 4) for _, v in valid_cw}
+        lw_vals = {round(v, 4) for _, v in valid_lw}
+        lane_vals = {round(v, 4) for _, v in valid_lanes}
+        if len(cw_vals) > 1 or len(lw_vals) > 1 or len(lane_vals) > 1:
+            return [
+                ValidationFindingCandidate(
+                    rule_id=self.rule_id,
+                    rule_name=self.rule_name,
+                    validation_category=self.category,
+                    validation_status="REVIEW_REQUIRED",
+                    summary="Multiple conflicting width or lane-count values prevent single composition check.",
+                    explanation="Resolve conflicting road_geometry values before evaluating width composition.",
+                    tolerance=self.tolerance,
+                    source_entity_ids=ids,
+                    source_references=refs,
+                    rule_version=self.rule_version,
+                )
+            ]
+
+        cw_m = next(iter(cw_vals))
+        lw_m = next(iter(lw_vals))
+        n_lanes = next(iter(lane_vals))
+        if cw_m <= 0 or lw_m <= 0 or n_lanes <= 0:
+            return [
+                ValidationFindingCandidate(
+                    rule_id=self.rule_id,
+                    rule_name=self.rule_name,
+                    validation_category=self.category,
+                    validation_status="REVIEW_REQUIRED",
+                    summary="Non-positive width or lane count prevents cross-section composition check.",
+                    explanation="Carriageway width, lane width, and number of lanes must all be > 0.",
+                    observed_value=f"cw={cw_m:g} m, lw={lw_m:g} m, lanes={n_lanes:g}",
+                    tolerance=self.tolerance,
+                    source_entity_ids=ids,
+                    source_references=refs,
+                    rule_version=self.rule_version,
+                )
+            ]
+
+        expected_cw = round(n_lanes * lw_m, 4)
+        diff = round(abs(cw_m - expected_cw), 4)
+
+        if diff <= 0.05:
+            return [
+                ValidationFindingCandidate(
+                    rule_id=self.rule_id,
+                    rule_name=self.rule_name,
+                    validation_category=self.category,
+                    validation_status="PASS",
+                    summary=f"Carriageway width ({cw_m:g} m) matches {n_lanes:g} lanes x {lw_m:g} m ({expected_cw:g} m).",
+                    explanation="Extracted carriageway width equals number_of_lanes multiplied by lane_width.",
+                    expected_value=f"{expected_cw:g} m",
+                    observed_value=f"{cw_m:g} m",
+                    difference=f"{diff:g} m",
+                    tolerance=self.tolerance,
+                    source_entity_ids=ids,
+                    source_references=refs,
+                    rule_version=self.rule_version,
+                )
+            ]
+
+        return [
+            ValidationFindingCandidate(
+                rule_id=self.rule_id,
+                rule_name=self.rule_name,
+                validation_category=self.category,
+                validation_status="FAIL",
+                summary=f"Carriageway width ({cw_m:g} m) differs from {n_lanes:g} x {lw_m:g} m ({expected_cw:g} m).",
+                explanation="Reported carriageway width does not equal number_of_lanes multiplied by lane_width.",
+                expected_value=f"{expected_cw:g} m",
+                observed_value=f"{cw_m:g} m",
+                difference=f"{diff:g} m",
+                tolerance=self.tolerance,
+                source_entity_ids=ids,
+                source_references=refs,
+                rule_version=self.rule_version,
+            )
+        ]

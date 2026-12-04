@@ -5,6 +5,7 @@ import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.routes.admin_storage import router as admin_storage_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.documents import router as documents_router
 from app.api.routes.extraction import router as extraction_router
@@ -12,9 +13,14 @@ from app.api.routes.health import router as health_router
 from app.api.routes.observations import router as observations_router
 from app.api.routes.projects import router as projects_router
 from app.api.routes.reports import router as reports_router
+from app.api.routes.reviews import router as reviews_router
+from app.api.routes.risks import router as risks_router
 from app.api.routes.standards import router as standards_router
 from app.api.routes.users import router as users_router
-from app.api.routes.validation import router as validation_router
+from app.api.routes.validation import (
+    catalogue_router as validation_catalogue_router,
+    router as validation_router,
+)
 from app.core.config import get_settings
 from app.core.database import bootstrap_fresh_dev_db_if_empty, init_db
 
@@ -73,10 +79,14 @@ def create_app() -> FastAPI:
     application.include_router(documents_router, prefix=settings.api_v1_prefix)
     application.include_router(extraction_router, prefix=settings.api_v1_prefix)
     application.include_router(validation_router, prefix=settings.api_v1_prefix)
+    application.include_router(validation_catalogue_router, prefix=settings.api_v1_prefix)
     application.include_router(observations_router, prefix=settings.api_v1_prefix)
     application.include_router(projects_router, prefix=settings.api_v1_prefix)
     application.include_router(reports_router, prefix=settings.api_v1_prefix)
+    application.include_router(reviews_router, prefix=settings.api_v1_prefix)
+    application.include_router(risks_router, prefix=settings.api_v1_prefix)
     application.include_router(standards_router, prefix=settings.api_v1_prefix)
+    application.include_router(admin_storage_router, prefix=settings.api_v1_prefix)
 
     return application
 

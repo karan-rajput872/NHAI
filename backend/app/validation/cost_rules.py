@@ -228,3 +228,133 @@ class CostEstimateConsistencyRule(ValidationRule):
             ]
 
         return findings
+
+
+class BOQCostEstimateReconciliationRule(ValidationRule):
+    """Compare sum of BOQ item amounts against extracted cost estimate grand total."""
+
+    rule_id = "VAL-COST-002"
+    rule_name = "BOQ Sum vs Cost Estimate Total Consistency"
+    description = (
+        "Sums normalized BOQ item amounts and compares against cost_estimate grand_total "
+        "without inventing arbitrary cost deviation percentages."
+    )
+    category = "cost"
+    domain = "cost_boq_compliance"
+    rule_kind = "CONSISTENCY"
+    applicable_entity_types = ("boq_schedule", "cost_estimate")
+    required_fields = ("boq_item", "grand_total")
+    tolerance = "0.01 INR_lakh"
+
+    def evaluate(
+        self,
+        entities: list[ExtractedEntityRecord],
+        context: ValidationContext,
+    ) -> list[ValidationFindingCandidate]:
+        boq_items = [e for e in entities if e.entity_type == "boq_schedule"]
+        totals = [
+            e
+            for e in entities
+            if e.entity_type == "cost_estimate"
+            and (e.entity_subtype == "grand_total" or e.field_name == "total_cost")
+        ]
+
+        if not boq_items or not totals:
+            return [
+                make_not_evaluated(
+                    self,
+                    "Requires both boq_schedule items and a cost_estimate grand_total.",
+                    entities=boq_items + totals,
+                )
+            ]
+
+        involved = boq_items + totals
+        refs = [build_source_reference(e) for e in involved]
+        ids = [e.id for e in involved]
+
+        boq_sum_lakh = Decimal("0")
+        for ent in boq_items:
+            attrs = ent.attributes or {}
+            amt_raw = attrs.get("amount") or ent.normalized_value
+            unit = attrs.get("currency_unit") or ent.normalized_unit or "inr"
+            lakh_val = normalize_cost_to_lakh(str(amt_raw) if amt_raw is not None else None, str(unit))
+            if lakh_val is None or lakh_val < 0:
+                return [
+                    ValidationFindingCandidate(
+                        rule_id=self.rule_id,
+                        rule_name=self.rule_name,
+                        validation_category=self.category,
+                        validation_status="REVIEW_REQUIRED",
+                        summary="One or more BOQ items lack a valid non-negative normalizable amount.",
+                        explanation="Cannot compare BOQ sum against cost estimate total when BOQ item amounts are missing, negative, or unconvertible.",
+                        tolerance=self.tolerance,
+                        source_entity_ids=ids,
+                        source_references=refs,
+                        rule_version=self.rule_version,
+                    )
+                ]
+            boq_sum_lakh += Decimal(str(lakh_val))
+
+        findings: list[ValidationFindingCandidate] = []
+        tol = Decimal("0.01")
+        for tot in totals:
+            tot_lakh_raw = normalize_cost_to_lakh(tot.normalized_value, tot.normalized_unit)
+            if tot_lakh_raw is None or tot_lakh_raw < 0:
+                findings.append(
+                    ValidationFindingCandidate(
+                        rule_id=self.rule_id,
+                        rule_name=self.rule_name,
+                        validation_category=self.category,
+                        validation_status="REVIEW_REQUIRED",
+                        summary="Cost estimate grand total lacks a valid non-negative normalizable currency scale.",
+                        explanation="Cannot reconcile BOQ sum against grand total without non-negative INR scale normalization.",
+                        observed_value=tot.raw_value,
+                        tolerance=self.tolerance,
+                        source_entity_ids=[tot.id],
+                        source_references=[build_source_reference(tot)],
+                        rule_version=self.rule_version,
+                    )
+                )
+                continue
+
+            tot_lakh = Decimal(str(tot_lakh_raw)).quantize(Decimal("0.01"))
+            boq_q = boq_sum_lakh.quantize(Decimal("0.01"))
+            diff = abs(boq_q - tot_lakh)
+            if diff <= tol:
+                findings.append(
+                    ValidationFindingCandidate(
+                        rule_id=self.rule_id,
+                        rule_name=self.rule_name,
+                        validation_category=self.category,
+                        validation_status="PASS",
+                        summary=f"BOQ sum ({boq_q} INR_lakh) matches cost estimate grand total ({tot_lakh} INR_lakh).",
+                        explanation="Sum of BOQ item amounts equals the reported cost estimate grand total within tolerance.",
+                        expected_value=f"{boq_q} INR_lakh",
+                        observed_value=f"{tot_lakh} INR_lakh",
+                        difference=f"{diff} INR_lakh",
+                        tolerance=self.tolerance,
+                        source_entity_ids=ids,
+                        source_references=refs,
+                        rule_version=self.rule_version,
+                    )
+                )
+            else:
+                findings.append(
+                    ValidationFindingCandidate(
+                        rule_id=self.rule_id,
+                        rule_name=self.rule_name,
+                        validation_category=self.category,
+                        validation_status="FAIL",
+                        summary=f"BOQ sum ({boq_q} INR_lakh) differs from cost estimate total ({tot_lakh} INR_lakh).",
+                        explanation="Sum of BOQ item amounts does not equal the reported cost estimate grand total.",
+                        expected_value=f"{boq_q} INR_lakh",
+                        observed_value=f"{tot_lakh} INR_lakh",
+                        difference=f"{diff} INR_lakh",
+                        tolerance=self.tolerance,
+                        source_entity_ids=ids,
+                        source_references=refs,
+                        rule_version=self.rule_version,
+                    )
+                )
+
+        return findings
