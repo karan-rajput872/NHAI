@@ -158,27 +158,48 @@ def assemble_report_payload(
             )
         )
 
-    val_items = [
-        ReportValidationItem(
-            id=v.id,
-            rule_id=v.rule_id,
-            rule_name=v.rule_name,
-            validation_category=v.validation_category,
-            validation_status=v.validation_status,
-            summary=v.summary,
-            expected_value=v.expected_value,
-            observed_value=v.observed_value,
-            difference=v.difference,
-            tolerance=v.tolerance,
-            rule_version=v.rule_version,
-            evaluated_at=v.evaluated_at,
+    val_items: list[ReportValidationItem] = []
+    for v in validations:
+        trace = (v.attributes or {}).get("evaluation_trace") or {}
+        snap = trace.get("source_snapshot") or (v.attributes or {}).get("source_snapshot") or {}
+        refs = v.source_references or []
+        ev_doc_ids = sorted({str(r.get("document_id")) for r in refs if r.get("document_id")})
+        ev_pages = sorted({int(r["page_number"]) for r in refs if r.get("page_number") is not None})
+        val_items.append(
+            ReportValidationItem(
+                id=v.id,
+                project_id=v.project_id or doc.project_id,
+                rule_id=v.rule_id,
+                rule_name=v.rule_name,
+                validation_category=v.validation_category,
+                validation_status=v.validation_status,
+                summary=v.summary,
+                explanation=v.explanation,
+                expected_value=v.expected_value,
+                observed_value=v.observed_value,
+                difference=v.difference,
+                tolerance=v.tolerance,
+                rule_version=v.rule_version,
+                evaluated_at=v.evaluated_at,
+                domain=str(trace.get("domain") or v.validation_category),
+                evaluation_type=str(trace.get("evaluation_type") or "CONSISTENCY"),
+                evaluation_reason=trace.get("evaluation_reason"),
+                source_verification_status=str(
+                    trace.get("source_verification_status") or "NOT_APPLICABLE"
+                ),
+                source_id=snap.get("source_id") or (trace.get("source_ids") or [None])[0],
+                standard_title=trace.get("standard_title") or snap.get("document_title"),
+                standard_edition=trace.get("standard_edition") or snap.get("edition"),
+                clause_reference=trace.get("clause_reference") or snap.get("clause_reference"),
+                evidence_document_ids=ev_doc_ids,
+                evidence_pages=ev_pages,
+            )
         )
-        for v in validations
-    ]
 
     return ReportPayload(
         document=ReportDocumentInfo(
             document_id=doc.id,
+            project_id=doc.project_id,
             original_filename=doc.original_filename,
             document_type=doc.document_type,
             uploaded_at=doc.uploaded_at,

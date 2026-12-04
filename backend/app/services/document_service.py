@@ -226,6 +226,7 @@ def _extract_and_persist(
                 extraction_status=p.extraction_status,
                 extraction_method=p.extraction_method,
                 extracted_at=processed_at,
+                layout_metadata=p.layout_metadata,
                 error_message=p.error_message,
             )
             for p in extracted_pages
@@ -241,6 +242,8 @@ def _extract_and_persist(
                 table_data={
                     "raw_rows": t.raw_rows,
                     "normalized_rows": t.normalized_rows,
+                    "bbox": t.bbox,
+                    "extraction_strategy": t.extraction_method,
                 },
                 extraction_status=t.extraction_status,
                 extraction_method=t.extraction_method,

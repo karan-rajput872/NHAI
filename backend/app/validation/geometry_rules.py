@@ -20,6 +20,8 @@ class RoadGeometryConsistencyRule(ValidationRule):
     rule_name = "Road Geometry Parameter Consistency"
     description = "Normalizes compatible geometry units and verifies consistency per geometry field."
     category = "geometry"
+    domain = "road_geometry"
+    rule_kind = "CONSISTENCY"
     applicable_entity_types = ("road_geometry",)
     required_fields = (
         "road_length",

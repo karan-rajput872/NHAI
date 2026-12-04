@@ -10,6 +10,11 @@ import time
 from fastapi import UploadFile
 import pymupdf
 
+from app.document_processing.layout_analyzer import (
+    PageLayoutAnalysis,
+    analyze_page_layout,
+    filter_repeated_headers_footers,
+)
 from app.document_processing.ocr_engine import OcrEngine
 from app.schemas.document import DocumentProcessResponse, PageText
 
@@ -48,6 +53,7 @@ class ExtractedPageData:
     error_message: str | None = None
     ocr_confidence: float | None = None
     ocr_applied: bool = False
+    layout_metadata: dict | None = None
 
 
 def normalize_content_type(content_type: str | None) -> str | None:
@@ -204,8 +210,9 @@ def extract_pages_from_path(
     ocr_engine: OcrEngine | None = None,
     ocr_min_text_chars: int = 20,
 ) -> list[ExtractedPageData]:
-    """Extract page-by-page text from a PDF on disk using PyMuPDF, with OCR fallback for scanned pages."""
+    """Extract page-by-page layout-aware text from a PDF on disk, with OCR fallback for scanned pages."""
     pages: list[ExtractedPageData] = []
+    layouts: list[PageLayoutAnalysis] = []
     try:
         with pymupdf.open(pdf_path) as doc:
             if doc.needs_pass:
@@ -220,13 +227,28 @@ def extract_pages_from_path(
                 try:
                     raw_text = page.get_text("text") or ""
                     cleaned_text = raw_text.strip()
-                    char_count = len(cleaned_text)
+                    layout = analyze_page_layout(page)
+                    layouts.append(layout)
+
+                    # Use column-ordered text when multi-column layout was confidently detected
+                    effective_text = layout.ordered_text if layout.is_two_column and layout.ordered_text else cleaned_text
+                    char_count = len(effective_text)
                     is_empty = char_count == 0
                     has_images = len(page.get_images(full=False)) > 0
 
+                    page_meta: dict = {
+                        "page_width": layout.page_width,
+                        "page_height": layout.page_height,
+                        "rotation": layout.rotation,
+                        "is_two_column": layout.is_two_column,
+                        "reading_order_uncertain": layout.reading_order_uncertain,
+                        "ordered_text": layout.ordered_text,
+                        "blocks": [b.to_dict() for b in layout.blocks],
+                        "image_regions": layout.image_regions,
+                        "layout_warnings": list(layout.warnings),
+                    }
+
                     # Only attempt OCR when embedded text is below threshold and page has raster images.
-                    # Pages with usable digital text (even if they also contain images) keep digital text
-                    # to avoid duplicating or corrupting existing embedded content.
                     should_run_ocr = (
                         ocr_engine is not None
                         and has_images
@@ -236,6 +258,8 @@ def extract_pages_from_path(
                     if should_run_ocr and ocr_engine is not None:
                         ocr_res = ocr_engine.ocr_page(page)
                         if ocr_res.status == "completed" and ocr_res.text:
+                            page_meta["ocr_confidence"] = ocr_res.mean_confidence
+                            page_meta["ocr_language"] = ocr_res.language_used
                             pages.append(
                                 ExtractedPageData(
                                     page_number=index,
@@ -247,15 +271,17 @@ def extract_pages_from_path(
                                     extraction_method=ocr_res.extraction_method,
                                     ocr_confidence=ocr_res.mean_confidence,
                                     ocr_applied=True,
+                                    layout_metadata=page_meta,
                                 )
                             )
                             continue
 
                         if ocr_res.status == "empty":
+                            page_meta["ocr_confidence"] = ocr_res.mean_confidence
                             pages.append(
                                 ExtractedPageData(
                                     page_number=index,
-                                    extracted_text=cleaned_text,
+                                    extracted_text=effective_text,
                                     char_count=char_count,
                                     is_empty_text=is_empty,
                                     needs_ocr=True,
@@ -263,15 +289,15 @@ def extract_pages_from_path(
                                     extraction_method=ocr_res.extraction_method,
                                     ocr_confidence=ocr_res.mean_confidence,
                                     ocr_applied=True,
+                                    layout_metadata=page_meta,
                                 )
                             )
                             continue
 
-                        # OCR engine unavailable or failed on this page: isolate and preserve digital fallback
                         pages.append(
                             ExtractedPageData(
                                 page_number=index,
-                                extracted_text=cleaned_text,
+                                extracted_text=effective_text,
                                 char_count=char_count,
                                 is_empty_text=is_empty,
                                 needs_ocr=True,
@@ -283,9 +309,36 @@ def extract_pages_from_path(
                                 extraction_method="pymupdf",
                                 error_message=ocr_res.error_message,
                                 ocr_applied=False,
+                                layout_metadata=page_meta,
                             )
                         )
                         continue
+
+                    if not is_empty and layout.image_regions:
+                        page_meta["mixed_page_with_large_images"] = True
+                        ocr_regions_out: list[dict] = []
+                        if ocr_engine is not None and hasattr(ocr_engine, "ocr_region"):
+                            for reg in layout.image_regions:
+                                if float(reg.get("area_ratio", 0)) < 0.10:
+                                    continue
+                                reg_res = ocr_engine.ocr_region(page, reg["bbox"])
+                                if reg_res.status == "completed" and reg_res.text:
+                                    ocr_regions_out.append(
+                                        {
+                                            "bbox": reg["bbox"],
+                                            "text": reg_res.text,
+                                            "confidence": reg_res.mean_confidence,
+                                            "method": reg_res.extraction_method,
+                                        }
+                                    )
+                                elif reg_res.status in {"unavailable", "failed"}:
+                                    page_meta["layout_warnings"].append(
+                                        f"Mixed-page image region OCR {reg_res.status}: {reg_res.error_message or 'check manually'}."
+                                    )
+                        page_meta["ocr_regions"] = ocr_regions_out
+                        page_meta["layout_warnings"].append(
+                            f"Mixed page contains {len(layout.image_regions)} large image region(s) alongside digital text."
+                        )
 
                     needs_ocr = is_empty and has_images
                     status = "empty" if is_empty else "completed"
@@ -293,15 +346,17 @@ def extract_pages_from_path(
                     pages.append(
                         ExtractedPageData(
                             page_number=index,
-                            extracted_text=cleaned_text,
+                            extracted_text=effective_text,
                             char_count=char_count,
                             is_empty_text=is_empty,
                             needs_ocr=needs_ocr,
                             extraction_status=status,
                             extraction_method="pymupdf",
+                            layout_metadata=page_meta,
                         )
                     )
                 except Exception:
+                    layouts.append(PageLayoutAnalysis(ordered_text=""))
                     pages.append(
                         ExtractedPageData(
                             page_number=index,
@@ -314,6 +369,14 @@ def extract_pages_from_path(
                             error_message=f"Text extraction failed on page {index}.",
                         )
                     )
+
+        # Cross-page repeated header/footer detection (non-destructive: stores filtered_body_text in layout_metadata)
+        if layouts and len(layouts) == len(pages):
+            filtered_texts, excluded_list = filter_repeated_headers_footers(layouts)
+            for pg, filt_txt, excl in zip(pages, filtered_texts, excluded_list):
+                if pg.layout_metadata is not None and not pg.ocr_applied:
+                    pg.layout_metadata["filtered_body_text"] = filt_txt
+                    pg.layout_metadata["headers_footers_filtered"] = excl
         return pages
     except InvalidFileError:
         raise

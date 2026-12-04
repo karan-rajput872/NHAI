@@ -6,19 +6,21 @@ from app.extraction.normalizers import (
     EntityCandidate,
     clamp_snippet,
     normalize_chainage,
+    normalize_chainage_with_notation,
+    normalize_compound_dimension,
     normalize_dimension,
     normalize_indian_amount,
 )
 
-# Chainage range: e.g. "0+000 to 12+500", "Km 12+500 - Km 25+000"
+# Chainage range: e.g. "0+000 to 12+500", "Km 12+500 - Km 25+000", "Km 0.0 to Km 12.5"
 CHAINAGE_RANGE_RE = re.compile(
-    r"(?:(?:ch(?:ainage)?\.?|km\.?)\s*)?(\d{1,4}\+\d{3})\s*(?:to|-|–|—)\s*(?:(?:ch(?:ainage)?\.?|km\.?)\s*)?(\d{1,4}\+\d{3})",
+    r"((?:(?:ch(?:ainage)?\.?|km\.?)\s*)?\d{1,4}\+\d{3}|(?:ch(?:ainage)?\.?|km\.?)\s*\d{1,4}(?:\.\d+)?(?:\s*km)?)\s*(?:to|-|–|—)\s*((?:(?:ch(?:ainage)?\.?|km\.?)\s*)?\d{1,4}\+\d{3}|(?:ch(?:ainage)?\.?|km\.?)\s*\d{1,4}(?:\.\d+)?(?:\s*km)?)",
     re.IGNORECASE,
 )
 
-# Standalone chainage with context or valid strict token not adjacent to arithmetic '+'
+# Standalone chainage with context: valid Km+m or explicit Km/Ch decimal notation
 CHAINAGE_POINT_RE = re.compile(
-    r"(?<![+\d.])(?:(?:ch(?:ainage)?\.?|km\.?)\s*)?(\d{1,4}\+\d{3})(?![+\d.])",
+    r"(?<![+\d.])((?:(?:ch(?:ainage)?\.?|km\.?)\s*)?\d{1,4}\+\d{3}|(?:ch(?:ainage)?\.?|km\.?)\s*\d{1,4}(?:\.\d+)?\b(?:\s*km)?)(?![+\d.])",
     re.IGNORECASE,
 )
 
@@ -84,6 +86,15 @@ PROJECT_LENGTH_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Compound road geometry dimensions (e.g. "Carriageway Width: 2 x 7.0 m", "2 Nos. x 7.0 m")
+COMPOUND_GEOMETRY_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("carriageway_width", re.compile(r"(?:carriageway\s*width|width\s*of\s*carriageway)\s*[:\-–]?\s*(\d+)\s*(?:nos?\.?\s*)?[x×]\s*(\d+(?:\.\d+)?)\s*(m|mtrs?|metres?|meters?|mm|cm)\b", re.IGNORECASE)),
+    ("lane_width", re.compile(r"(?:lane\s*width)\s*[:\-–]?\s*(\d+)\s*(?:nos?\.?\s*)?[x×]\s*(\d+(?:\.\d+)?)\s*(m|mtrs?|metres?|meters?|mm|cm)\b", re.IGNORECASE)),
+    ("shoulder_width", re.compile(r"(?:(?:paved\s*|earthen\s*)?shoulder\s*width)\s*[:\-–]?\s*(\d+)\s*(?:nos?\.?\s*)?[x×]\s*(\d+(?:\.\d+)?)\s*(m|mtrs?|metres?|meters?|mm|cm)\b", re.IGNORECASE)),
+    ("median_width", re.compile(r"(?:median\s*width|width\s*of\s*median)\s*[:\-–]?\s*(\d+)\s*(?:nos?\.?\s*)?[x×]\s*(\d+(?:\.\d+)?)\s*(m|mtrs?|metres?|meters?|mm|cm)\b", re.IGNORECASE)),
+    ("formation_width", re.compile(r"(?:formation\s*width)\s*[:\-–]?\s*(\d+)\s*(?:nos?\.?\s*)?[x×]\s*(\d+(?:\.\d+)?)\s*(m|mtrs?|metres?|meters?|mm|cm)\b", re.IGNORECASE)),
+]
+
 # Road geometry labeled dimensions
 GEOMETRY_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("carriageway_width", re.compile(r"(?:carriageway\s*width|width\s*of\s*carriageway)\s*[:\-–]?\s*(\d+(?:\.\d+)?)\s*(m|mtrs?|metres?|meters?|mm|cm)\b", re.IGNORECASE)),
@@ -137,6 +148,42 @@ TRAFFIC_PATTERNS: list[tuple[str, str, str, re.Pattern[str]]] = [
 ]
 
 
+SECTION_HEADING_RE = re.compile(
+    r"^\s*(?:section|chapter|package)\s*[:\-–]?\s*[A-Za-z0-9.\-/\s]{1,80}$",
+    re.IGNORECASE,
+)
+TRAIL_COLON_RE = re.compile(r"[:\-–]\s*$")
+STANDALONE_UNIT_RE = re.compile(r"^(?:mm|cm|m|km|km/h|kmph|crore|cr\.?|lakh|lakhs)\b", re.IGNORECASE)
+
+
+def _join_split_continuations(raw_lines: list[str]) -> list[str]:
+    """Safely join label-only lines with their value line and numeric values with detached units."""
+    joined: list[str] = []
+    i = 0
+    while i < len(raw_lines):
+        curr = raw_lines[i].strip()
+        if not curr:
+            joined.append("")
+            i += 1
+            continue
+
+        if i + 1 < len(raw_lines):
+            nxt = raw_lines[i + 1].strip()
+            if nxt and not SECTION_HEADING_RE.match(nxt):
+                if TRAIL_COLON_RE.search(curr) and len(nxt) <= 80:
+                    joined.append(f"{curr} {nxt}")
+                    i += 2
+                    continue
+                if re.search(r"\d+(?:\.\d+)?\s*$", curr) and STANDALONE_UNIT_RE.match(nxt) and len(nxt) <= 20:
+                    joined.append(f"{curr} {nxt}")
+                    i += 2
+                    continue
+
+        joined.append(curr)
+        i += 1
+    return joined
+
+
 def extract_entities_from_page_text(
     page_number: int,
     text: str,
@@ -146,12 +193,15 @@ def extract_entities_from_page_text(
         return []
 
     candidates: list[EntityCandidate] = []
-    lines = text.splitlines()
+    lines = _join_split_continuations(text.splitlines())
+    current_section: str | None = None
 
     for line in lines:
         stripped = line.strip()
         if not stripped:
             continue
+        if SECTION_HEADING_RE.match(stripped) and ":" not in stripped:
+            current_section = clamp_snippet(stripped, 120)
         snippet = clamp_snippet(stripped)
 
         # 1. Project Metadata
@@ -228,13 +278,13 @@ def extract_entities_from_page_text(
         # 2. Chainage ranges & standalone points
         range_spans: list[tuple[int, int]] = []
         for rm in CHAINAGE_RANGE_RE.finditer(stripped):
-            start_raw, end_raw = rm.group(1), rm.group(2)
-            start_norm = normalize_chainage(start_raw)
-            end_norm = normalize_chainage(end_raw)
+            start_raw, end_raw = rm.group(1).strip(), rm.group(2).strip()
+            start_norm = normalize_chainage_with_notation(start_raw)
+            end_norm = normalize_chainage_with_notation(end_raw)
             if start_norm and end_norm:
                 range_spans.append((rm.start(), rm.end()))
-                start_m, _ = start_norm
-                end_m, _ = end_norm
+                start_m, _, start_not = start_norm
+                end_m, _, end_not = end_norm
                 candidates.append(
                     EntityCandidate(
                         entity_type="chainage",
@@ -249,6 +299,8 @@ def extract_entities_from_page_text(
                             "start_m": start_m,
                             "end_m": end_m,
                             "span_m": end_m - start_m,
+                            "start_notation": start_not,
+                            "end_notation": end_not,
                         },
                         page_number=page_number,
                         source_table_id=None,
@@ -262,10 +314,10 @@ def extract_entities_from_page_text(
         for pm in CHAINAGE_POINT_RE.finditer(stripped):
             if any(s <= pm.start() and pm.end() <= e for s, e in range_spans):
                 continue
-            pt_raw = pm.group(1)
-            pt_norm = normalize_chainage(pt_raw)
+            pt_raw = pm.group(1).strip()
+            pt_norm = normalize_chainage_with_notation(pt_raw)
             if pt_norm:
-                pt_m, unit = pt_norm
+                pt_m, unit, notation = pt_norm
                 has_label = bool(re.search(r"\b(?:ch(?:ainage)?|km)\b", stripped, re.IGNORECASE))
                 candidates.append(
                     EntityCandidate(
@@ -275,7 +327,7 @@ def extract_entities_from_page_text(
                         raw_value=pt_raw,
                         normalized_value=str(pt_m),
                         normalized_unit=unit,
-                        attributes=None,
+                        attributes={"notation": notation},
                         page_number=page_number,
                         source_table_id=None,
                         source_row_index=None,
@@ -285,8 +337,40 @@ def extract_entities_from_page_text(
                     )
                 )
 
-        # 3. Road Geometry
+        # 3. Road Geometry (check compound expressions before scalar patterns)
+        matched_geo_fields: set[str] = set()
+        for field_name, c_pattern in COMPOUND_GEOMETRY_PATTERNS:
+            cgm = c_pattern.search(stripped)
+            if cgm:
+                count_s, val_s, unit_s = cgm.group(1), cgm.group(2), cgm.group(3)
+                norm_v, norm_u, status, attrs = normalize_compound_dimension(
+                    count_s, val_s, unit_s, domain="geometry"
+                )
+                matched_geo_fields.add(field_name)
+                candidates.append(
+                    EntityCandidate(
+                        entity_type="road_geometry",
+                        entity_subtype="dimension",
+                        field_name=field_name,
+                        raw_value=cgm.group(0).split(":", 1)[-1].strip()
+                        if ":" in cgm.group(0)
+                        else f"{count_s} x {val_s} {unit_s}",
+                        normalized_value=norm_v,
+                        normalized_unit=norm_u,
+                        attributes=attrs,
+                        page_number=page_number,
+                        source_table_id=None,
+                        source_row_index=None,
+                        source_text=snippet,
+                        extraction_method="regex_labeled_text",
+                        confidence=0.88,
+                        extraction_status=status,
+                    )
+                )
+
         for field_name, pattern in GEOMETRY_PATTERNS:
+            if field_name in matched_geo_fields:
+                continue
             gm = pattern.search(stripped)
             if gm:
                 val_s, unit_s = gm.group(1), gm.group(2)
@@ -382,18 +466,25 @@ def extract_entities_from_page_text(
                 )
             )
 
-        # 5. Structures
+        # 5. Structures (scoped chainage proximity — avoids cross-structure bleed)
         for sm in STRUCTURE_RE.finditer(stripped):
             stype = " ".join(sm.group(1).split())
             tail = sm.group(2) or ""
-            attrs: dict[str, str] = {"structure_type": stype}
+            next_struct = STRUCTURE_RE.search(tail)
+            if next_struct:
+                tail = tail[: next_struct.start()]
+            attrs: dict[str, str | bool] = {"structure_type": stype}
 
-            ch_m = CHAINAGE_POINT_RE.search(tail) or CHAINAGE_POINT_RE.search(stripped)
-            if ch_m:
-                ch_norm = normalize_chainage(ch_m.group(1))
+            ch_matches = list(CHAINAGE_POINT_RE.finditer(tail))
+            ambiguous_ch = False
+            if len(ch_matches) == 1:
+                ch_norm = normalize_chainage(ch_matches[0].group(1))
                 if ch_norm:
-                    attrs["chainage_raw"] = ch_m.group(1)
+                    attrs["chainage_raw"] = ch_matches[0].group(1)
                     attrs["chainage_m"] = str(ch_norm[0])
+            elif len(ch_matches) > 1:
+                attrs["chainage_ambiguous"] = True
+                ambiguous_ch = True
 
             sp_m = SPAN_RE.search(tail)
             if sp_m:
@@ -406,7 +497,7 @@ def extract_entities_from_page_text(
             for dm in STRUCT_DIM_RE.finditer(tail):
                 attrs[dm.group(1).lower()] = f"{dm.group(2)} {dm.group(3)}"
 
-            has_detail = len(attrs) > 1
+            has_detail = len(attrs) > 1 and not ambiguous_ch
             candidates.append(
                 EntityCandidate(
                     entity_type="structure",
@@ -421,8 +512,8 @@ def extract_entities_from_page_text(
                     source_row_index=None,
                     source_text=snippet,
                     extraction_method="regex_labeled_text",
-                    confidence=0.86 if has_detail else 0.68,
-                    extraction_status="extracted" if has_detail else "partial",
+                    confidence=0.86 if has_detail else (0.5 if ambiguous_ch else 0.68),
+                    extraction_status="ambiguous" if ambiguous_ch else ("extracted" if has_detail else "partial"),
                 )
             )
 
@@ -475,5 +566,11 @@ def extract_entities_from_page_text(
                             confidence=0.86,
                         )
                     )
+
+    if current_section:
+        for c in candidates:
+            if c.attributes is None:
+                c.attributes = {}
+            c.attributes.setdefault("section_context", current_section)
 
     return candidates

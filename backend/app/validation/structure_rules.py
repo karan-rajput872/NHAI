@@ -18,6 +18,8 @@ class StructureDimensionConsistencyRule(ValidationRule):
     rule_name = "Structure Dimension Consistency"
     description = "Compares span, length, width, height, and openings across conservatively matched structures."
     category = "structure"
+    domain = "structures_geotechnical"
+    rule_kind = "CONSISTENCY"
     applicable_entity_types = ("structure",)
     required_fields = ("highway_structure",)
     tolerance = "Exact normalized dimension match"

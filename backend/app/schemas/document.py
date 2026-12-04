@@ -30,6 +30,7 @@ class HealthResponse(BaseModel):
     """Health check response payload."""
 
     status: str = Field(..., examples=["ok"])
+    database: str = Field(default="ok", examples=["ok", "unavailable"])
     service: str
     version: str
     environment: str
@@ -73,6 +74,7 @@ class DocumentUploadResponse(BaseModel):
     """Response returned after uploading and processing a DPR PDF."""
 
     id: str
+    project_id: str | None = None
     original_filename: str
     document_type: DocumentType
     file_size_bytes: int
@@ -91,6 +93,7 @@ class DocumentListItem(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
+    project_id: str | None = None
     original_filename: str
     document_type: str
     file_size_bytes: int
@@ -122,6 +125,7 @@ class DocumentDetailResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
+    project_id: str | None = None
     original_filename: str
     document_type: str
     file_size_bytes: int

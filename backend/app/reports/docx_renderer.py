@@ -72,6 +72,33 @@ def render_docx_report(payload: ReportPayload) -> bytes:
     )
 
     # C. Severity Summary
+    if payload.validations:
+        doc.add_heading("2A. Compliance & Validation Traceability Register", level=1)
+        ctbl = doc.add_table(rows=len(payload.validations) + 1, cols=6)
+        ctbl.style = "Table Grid"
+        c_headers = [
+            "Rule / Type",
+            "Status / Reason",
+            "Standard / Edition / Clause",
+            "Verification",
+            "Evidence (Docs / Pages)",
+            "Expected / Observed / Diff",
+        ]
+        for idx, h in enumerate(c_headers):
+            ctbl.rows[0].cells[idx].text = h
+        for r_idx, v in enumerate(payload.validations, start=1):
+            cells = ctbl.rows[r_idx].cells
+            cells[0].text = f"{v.rule_id} [{v.domain}] ({v.evaluation_type})"
+            cells[1].text = f"{v.validation_status} ({v.evaluation_reason or ''})".strip()
+            cells[2].text = f"{v.standard_title or 'N/A'} | {v.standard_edition or 'N/A'} | Cl. {v.clause_reference or 'N/A'}"
+            cells[3].text = v.source_verification_status
+            cells[4].text = (
+                f"Docs: {', '.join(doc_id[:8] for doc_id in v.evidence_document_ids) or payload.document.document_id[:8]}; "
+                f"Pages: {', '.join(str(p) for p in v.evidence_pages) or 'N/A'}"
+            )
+            cells[5].text = f"Exp: {v.expected_value or 'N/A'} | Obs: {v.observed_value or 'N/A'} | Diff: {v.difference or 'N/A'}"
+
+    # C. Severity Summary
     doc.add_heading("3. Severity & Review Status Summary", level=1)
     _add_kv_table(
         doc,

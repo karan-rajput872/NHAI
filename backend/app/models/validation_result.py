@@ -29,6 +29,12 @@ class ValidationResultRecord(Base):
         nullable=False,
         index=True,
     )
+    project_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("projects.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     rule_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     rule_name: Mapped[str] = mapped_column(String(160), nullable=False)
     validation_category: Mapped[str] = mapped_column(

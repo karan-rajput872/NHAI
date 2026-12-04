@@ -43,8 +43,14 @@ def convert_to_canonical_unit(
         return num * LENGTH_TO_METRES[u], "metres"
     if u in SPEED_UNITS:
         return num, "km/h"
-    if u in {"lanes", "percent", "msa", "vehicles_per_day", "pcu_per_day", "INR", "inr", "INR_crore", "inr_crore", "INR_lakh", "inr_lakh"}:
+    if u in {"lanes", "percent", "msa", "vehicles_per_day", "pcu_per_day"}:
         return num, u.lower()
+    if u in {"inr_lakh", "lakh", "lakhs", "lac", "lacs"}:
+        return num, "inr_lakh"
+    if u in {"inr_crore", "crore", "crores", "cr"}:
+        return num * 100.0, "inr_lakh"
+    if u == "inr":
+        return num / 100000.0, "inr_lakh"
     return None
 
 

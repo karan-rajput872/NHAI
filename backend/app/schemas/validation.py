@@ -45,6 +45,7 @@ class SourceReference(BaseModel):
 class ExplicitRequirementInput(BaseModel):
     """Optional caller-supplied explicit standard requirement for evaluation."""
 
+    source_id: str | None = None
     standard_name: str
     clause_reference: str
     version_or_year: str | None = None
@@ -58,6 +59,7 @@ class ExplicitRequirementInput(BaseModel):
 class ValidationRunRequest(BaseModel):
     """Optional parameters for running validation on a document."""
 
+    project_id: str | None = None
     related_document_ids: list[str] = Field(default_factory=list)
     explicit_requirements: list[ExplicitRequirementInput] = Field(default_factory=list)
 
@@ -69,6 +71,7 @@ class ValidationResultResponse(BaseModel):
 
     id: str
     document_id: str
+    project_id: str | None = None
     rule_id: str
     rule_name: str
     validation_category: str

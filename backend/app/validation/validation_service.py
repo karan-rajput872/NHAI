@@ -8,8 +8,11 @@ from sqlalchemy import asc, delete, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.models.document import DocumentRecord
 from app.models.extracted_entity import ExtractedEntityRecord
+from app.models.project import ProjectRecord
+from app.models.standard_source import StandardSourceRecord
 from app.models.validation_result import ValidationResultRecord
 from app.schemas.validation import (
     ValidationCategory,
@@ -25,6 +28,7 @@ from app.services.document_service import (
     DocumentNotFoundError,
     validate_uuid,
 )
+from app.services.project_service import ProjectAssociationError, ProjectNotFoundError
 from app.validation.base import ValidationContext
 from app.validation.boq_rules import BOQArithmeticRule, BOQConsistencyRule
 from app.validation.chainage_rules import (
@@ -76,11 +80,43 @@ def run_document_validation(
     doc = _get_document_or_raise(db, document_id)
     req = request or ValidationRunRequest()
 
+    active_project_id: str | None = None
+    if req.project_id is not None:
+        norm_proj_id = validate_uuid(req.project_id)
+        proj = db.get(ProjectRecord, norm_proj_id)
+        if proj is None:
+            raise ProjectNotFoundError("Project not found.")
+        if doc.project_id != proj.id:
+            raise ProjectAssociationError(
+                "Primary document does not belong to the specified project."
+            )
+        active_project_id = proj.id
+    elif not req.related_document_ids and doc.project_id is not None:
+        active_project_id = doc.project_id
+
     compared_ids: list[str] = [doc.id]
-    for rel_id in req.related_document_ids:
-        rel_doc = _get_document_or_raise(db, rel_id)
-        if rel_doc.id not in compared_ids:
-            compared_ids.append(rel_doc.id)
+    if req.related_document_ids:
+        for rel_id in req.related_document_ids:
+            rel_doc = _get_document_or_raise(db, rel_id)
+            if active_project_id is not None and rel_doc.project_id != active_project_id:
+                raise ProjectAssociationError(
+                    f"Related document '{rel_doc.id}' does not belong to project '{active_project_id}'."
+                )
+            if rel_doc.id not in compared_ids:
+                compared_ids.append(rel_doc.id)
+    elif active_project_id is not None:
+        project_docs = (
+            db.execute(
+                select(DocumentRecord)
+                .where(DocumentRecord.project_id == active_project_id)
+                .order_by(asc(DocumentRecord.uploaded_at), asc(DocumentRecord.id))
+            )
+            .scalars()
+            .all()
+        )
+        for pdoc in project_docs:
+            if pdoc.id not in compared_ids:
+                compared_ids.append(pdoc.id)
 
     entities = (
         db.execute(
@@ -97,11 +133,21 @@ def run_document_validation(
         .all()
     )
 
+    all_sources = db.execute(select(StandardSourceRecord)).scalars().all()
+    sources_map: dict[str, StandardSourceRecord] = {}
+    for src in all_sources:
+        sources_map[src.id] = src
+        sources_map[src.source_code] = src
+
     active_registry = registry or build_default_registry()
     context = ValidationContext(
         primary_document_id=doc.id,
         compared_document_ids=compared_ids,
         explicit_requirements=req.explicit_requirements,
+        project_id=active_project_id,
+        document_type=doc.document_type,
+        registered_sources=sources_map,
+        min_entity_confidence=get_settings().validation_min_entity_confidence,
     )
 
     findings = active_registry.run_all(entities, context)
@@ -110,6 +156,7 @@ def run_document_validation(
     records = [
         ValidationResultRecord(
             document_id=doc.id,
+            project_id=active_project_id,
             rule_id=f.rule_id,
             rule_name=f.rule_name,
             validation_category=f.validation_category,

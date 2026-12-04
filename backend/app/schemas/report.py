@@ -8,6 +8,7 @@ class ReportDocumentInfo(BaseModel):
     """Document metadata header for generated reports."""
 
     document_id: str
+    project_id: str | None = None
     original_filename: str
     document_type: str
     uploaded_at: datetime
@@ -65,17 +66,29 @@ class ReportValidationItem(BaseModel):
     """Persisted validation result row for the Excel Validation_Results sheet."""
 
     id: str
+    project_id: str | None = None
     rule_id: str
     rule_name: str
     validation_category: str
     validation_status: str
     summary: str
+    explanation: str = ""
     expected_value: str | None = None
     observed_value: str | None = None
     difference: str | None = None
     tolerance: str | None = None
     rule_version: str
     evaluated_at: datetime
+    domain: str = "general"
+    evaluation_type: str = "CONSISTENCY"
+    evaluation_reason: str | None = None
+    source_verification_status: str = "NOT_APPLICABLE"
+    source_id: str | None = None
+    standard_title: str | None = None
+    standard_edition: str | None = None
+    clause_reference: str | None = None
+    evidence_document_ids: list[str] = Field(default_factory=list)
+    evidence_pages: list[int] = Field(default_factory=list)
 
 
 class ReportPayload(BaseModel):

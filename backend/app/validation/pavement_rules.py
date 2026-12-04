@@ -20,6 +20,8 @@ class PavementThicknessConsistencyRule(ValidationRule):
     rule_name = "Pavement Layer Thickness Consistency"
     description = "Compares layer thickness per pavement layer across extracted sources without assuming which is correct."
     category = "pavement"
+    domain = "pavement_engineering"
+    rule_kind = "CONSISTENCY"
     applicable_entity_types = ("pavement_design",)
     required_fields = ("pavement_layer",)
     tolerance = "0 mm (exact)"

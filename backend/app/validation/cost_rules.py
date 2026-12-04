@@ -3,6 +3,7 @@
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 
+from app.extraction.normalizers import convert_cost_unit, normalize_cost_to_lakh
 from app.models.extracted_entity import ExtractedEntityRecord
 from app.validation.base import (
     ValidationContext,
@@ -29,6 +30,8 @@ class CostEstimateConsistencyRule(ValidationRule):
     rule_name = "Cost Estimate Component & Total Consistency"
     description = "Checks repeated component amounts and recalculates sum of components against grand total."
     category = "cost"
+    domain = "cost_boq_compliance"
+    rule_kind = "CONSISTENCY"
     applicable_entity_types = ("cost_estimate",)
     required_fields = ("component_cost", "grand_total")
     tolerance = "0.01 in reported unit"
@@ -51,7 +54,7 @@ class CostEstimateConsistencyRule(ValidationRule):
         components = [e for e in costs if e.entity_subtype == "component_cost"]
         totals = [e for e in costs if e.entity_subtype == "grand_total"]
 
-        # 1. Check repeated component amounts of the same field_name
+        # 1. Check repeated component amounts of the same field_name (with lakh/crore normalization)
         by_field: dict[str, list[ExtractedEntityRecord]] = defaultdict(list)
         for c in components:
             by_field[c.field_name].append(c)
@@ -59,19 +62,18 @@ class CostEstimateConsistencyRule(ValidationRule):
         for field_name, group in sorted(by_field.items()):
             if len(group) < 2:
                 continue
-            units = {e.normalized_unit for e in group}
-            vals = [_to_dec(e.normalized_value) for e in group]
+            vals_lakh = [normalize_cost_to_lakh(e.normalized_value, e.normalized_unit) for e in group]
             refs = [build_source_reference(e) for e in group]
             ids = [e.id for e in group]
-            if len(units) > 1 or any(v is None for v in vals):
+            if any(v is None for v in vals_lakh):
                 findings.append(
                     ValidationFindingCandidate(
                         rule_id=self.rule_id,
                         rule_name=self.rule_name,
                         validation_category=self.category,
                         validation_status="REVIEW_REQUIRED",
-                        summary=f"Cost component '{field_name}' uses mixed or ambiguous units.",
-                        explanation="Repeated component cost entries cannot be compared directly due to unit differences.",
+                        summary=f"Cost component '{field_name}' uses unsupported or missing units.",
+                        explanation="Repeated component cost entries cannot be converted to a common INR scale reliably.",
                         observed_value=", ".join(e.raw_value for e in group),
                         tolerance=self.tolerance,
                         source_entity_ids=ids,
@@ -79,38 +81,59 @@ class CostEstimateConsistencyRule(ValidationRule):
                         rule_version=self.rule_version,
                     )
                 )
-            elif len(set(vals)) > 1:
-                findings.append(
-                    ValidationFindingCandidate(
-                        rule_id=self.rule_id,
-                        rule_name=self.rule_name,
-                        validation_category=self.category,
-                        validation_status="FAIL",
-                        summary=f"Conflicting repeated cost for '{field_name}'.",
-                        explanation="Same cost component reports different values across document sources.",
-                        expected_value=str(min(vals)),  # type: ignore[arg-type]
-                        observed_value=str(max(vals)),  # type: ignore[arg-type]
-                        difference=str(max(vals) - min(vals)),  # type: ignore[operator]
-                        tolerance=self.tolerance,
-                        source_entity_ids=ids,
-                        source_references=refs,
-                        rule_version=self.rule_version,
+            else:
+                non_null = [v for v in vals_lakh if v is not None]
+                spread = max(non_null) - min(non_null)
+                if spread > Decimal("0.01"):
+                    findings.append(
+                        ValidationFindingCandidate(
+                            rule_id=self.rule_id,
+                            rule_name=self.rule_name,
+                            validation_category=self.category,
+                            validation_status="FAIL",
+                            summary=f"Conflicting repeated cost for '{field_name}'.",
+                            explanation="Same cost component reports different values across document sources after INR_lakh normalization.",
+                            expected_value=f"{min(non_null)} INR_lakh",
+                            observed_value=f"{max(non_null)} INR_lakh",
+                            difference=f"{spread} INR_lakh",
+                            tolerance="0.01 INR_lakh",
+                            source_entity_ids=ids,
+                            source_references=refs,
+                            rule_version=self.rule_version,
+                        )
                     )
-                )
+                else:
+                    findings.append(
+                        ValidationFindingCandidate(
+                            rule_id=self.rule_id,
+                            rule_name=self.rule_name,
+                            validation_category=self.category,
+                            validation_status="PASS",
+                            summary=f"Cost component '{field_name}' is consistent across {len(group)} sources ({non_null[0]} INR_lakh).",
+                            explanation="Repeated component costs are equivalent after INR lakh/crore normalization.",
+                            expected_value=f"{non_null[0]} INR_lakh",
+                            observed_value=f"{non_null[0]} INR_lakh",
+                            difference="0 INR_lakh",
+                            tolerance="0.01 INR_lakh",
+                            source_entity_ids=ids,
+                            source_references=refs,
+                            rule_version=self.rule_version,
+                        )
+                    )
 
-        # 2. Compare component sum vs grand_total when both exist in the same currency unit
+        # 2. Compare component sum vs grand_total across compatible INR scales
         if totals and components:
             for tot in totals:
                 tot_val = _to_dec(tot.normalized_value)
                 tot_unit = tot.normalized_unit
-                if tot_val is None or not tot_unit:
+                if tot_val is None or not tot_unit or normalize_cost_to_lakh(tot.normalized_value, tot_unit) is None:
                     findings.append(
                         ValidationFindingCandidate(
                             rule_id=self.rule_id,
                             rule_name=self.rule_name,
                             validation_category=self.category,
                             validation_status="REVIEW_REQUIRED",
-                            summary="Grand total lacks clear numeric value or currency scale.",
+                            summary="Grand total lacks clear numeric value or supported currency scale.",
                             explanation="Cannot verify cost summation without normalized grand total.",
                             observed_value=tot.raw_value,
                             tolerance=self.tolerance,
@@ -127,16 +150,24 @@ class CostEstimateConsistencyRule(ValidationRule):
                     if tot.source_table_id
                     else components
                 )
-                same_unit = [c for c in scoped if c.normalized_unit == tot_unit and _to_dec(c.normalized_value) is not None]
-                if not same_unit:
+                converted_pairs: list[tuple[ExtractedEntityRecord, Decimal]] = []
+                unconvertible = False
+                for c in scoped:
+                    conv_val = convert_cost_unit(c.normalized_value, c.normalized_unit, tot_unit)
+                    if conv_val is None:
+                        unconvertible = True
+                    else:
+                        converted_pairs.append((c, conv_val))
+
+                if not converted_pairs or unconvertible:
                     findings.append(
                         ValidationFindingCandidate(
                             rule_id=self.rule_id,
                             rule_name=self.rule_name,
                             validation_category=self.category,
                             validation_status="REVIEW_REQUIRED",
-                            summary="Cannot reconcile grand total with component costs due to missing or differing currency scale.",
-                            explanation=f"Grand total is in {tot_unit}, but no matching-scale component costs were found in scope.",
+                            summary="Cannot reconcile grand total with component costs due to missing or unsupported currency scale.",
+                            explanation=f"Grand total is in {tot_unit}, and one or more component costs could not be converted.",
                             observed_value=tot.raw_value,
                             tolerance=self.tolerance,
                             source_entity_ids=[tot.id] + [c.id for c in scoped],
@@ -146,10 +177,10 @@ class CostEstimateConsistencyRule(ValidationRule):
                     )
                     continue
 
-                comp_sum = sum(_to_dec(c.normalized_value) for c in same_unit)  # type: ignore[misc]
+                comp_sum = sum(val for _, val in converted_pairs)
                 diff = abs(comp_sum - tot_val)
-                refs = [build_source_reference(tot)] + [build_source_reference(c) for c in same_unit]
-                ids = [tot.id] + [c.id for c in same_unit]
+                refs = [build_source_reference(tot)] + [build_source_reference(c) for c, _ in converted_pairs]
+                ids = [tot.id] + [c.id for c, _ in converted_pairs]
 
                 if diff <= Decimal("0.01"):
                     findings.append(
@@ -159,7 +190,7 @@ class CostEstimateConsistencyRule(ValidationRule):
                             validation_category=self.category,
                             validation_status="PASS",
                             summary=f"Cost components sum ({comp_sum} {tot_unit}) matches grand total ({tot_val} {tot_unit}).",
-                            explanation=f"Summed {len(same_unit)} component cost(s) in {tot_unit}.",
+                            explanation=f"Summed {len(converted_pairs)} component cost(s) normalized to {tot_unit}.",
                             expected_value=f"{comp_sum} {tot_unit}",
                             observed_value=f"{tot_val} {tot_unit}",
                             difference=f"{diff} {tot_unit}",

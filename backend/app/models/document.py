@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 import uuid
-from sqlalchemy import JSON, DateTime, Index, Integer, String, Text
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -22,6 +22,12 @@ class DocumentRecord(Base):
         String(36),
         primary_key=True,
         default=lambda: str(uuid.uuid4()),
+    )
+    project_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("projects.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
     )
     original_filename: Mapped[str] = mapped_column(
         String(255),
@@ -79,6 +85,7 @@ class DocumentRecord(Base):
         onupdate=utc_now,
     )
 
+    project = relationship("ProjectRecord", back_populates="documents")
     pages = relationship(
         "DocumentPageRecord",
         back_populates="document",

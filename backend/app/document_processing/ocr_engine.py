@@ -34,6 +34,7 @@ class OcrSettings:
     dpi: int = 200
     timeout_seconds: int = 30
     min_text_chars: int = 20
+    preprocess_contrast: bool = True
 
 
 @dataclass
@@ -202,6 +203,17 @@ class TesseractOcrEngine:
 
     def ocr_page(self, page: pymupdf.Page) -> OcrPageResult:
         """Render a single PDF page via PyMuPDF and recognize text via Tesseract."""
+        return self._ocr_clip(page, clip_rect=None)
+
+    def ocr_region(self, page: pymupdf.Page, bbox: list[float]) -> OcrPageResult:
+        """Render and OCR a specific bounding-box region on a mixed page."""
+        if len(bbox) != 4:
+            return OcrPageResult(status="failed", error_message="Invalid OCR region bbox.")
+        clip = pymupdf.Rect(bbox[0], bbox[1], bbox[2], bbox[3])
+        return self._ocr_clip(page, clip_rect=clip)
+
+    def _ocr_clip(self, page: pymupdf.Page, clip_rect: pymupdf.Rect | None) -> OcrPageResult:
+        """Render a page or clipped region via PyMuPDF, preprocess deterministically, and run Tesseract."""
         availability = self.check_availability()
         if not availability.available:
             return OcrPageResult(
@@ -217,12 +229,17 @@ class TesseractOcrEngine:
 
         try:
             # PyMuPDF get_pixmap honors PDF /Rotate metadata automatically.
-            pixmap = page.get_pixmap(dpi=self.settings.dpi, alpha=False)
+            pixmap = page.get_pixmap(dpi=self.settings.dpi, clip=clip_rect, alpha=False)
             png_bytes = pixmap.tobytes("png")
             pixmap = None
 
             with Image.open(io.BytesIO(png_bytes)) as raw_img:
-                image = ImageOps.grayscale(raw_img)
+                gray = ImageOps.grayscale(raw_img)
+                image = (
+                    ImageOps.autocontrast(gray, cutoff=1)
+                    if self.settings.preprocess_contrast
+                    else gray
+                )
             png_bytes = None
 
             oriented_image = _auto_orient_with_osd(image, self.settings.timeout_seconds)

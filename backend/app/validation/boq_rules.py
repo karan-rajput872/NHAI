@@ -30,6 +30,8 @@ class BOQConsistencyRule(ValidationRule):
     rule_name = "BOQ Completeness, Units & Duplicate Reference Check"
     description = "Checks BOQ items for missing identifiers/units/quantities, duplicate item numbers, and unit mismatches."
     category = "boq"
+    domain = "cost_boq_compliance"
+    rule_kind = "COMPLETENESS"
     applicable_entity_types = ("boq_schedule",)
     required_fields = ("boq_item",)
 
@@ -148,6 +150,8 @@ class BOQArithmeticRule(ValidationRule):
     rule_name = "BOQ Quantity x Rate Arithmetic Check"
     description = "Recalculates quantity * rate (ROUND_HALF_UP to 2 decimals) and compares with reported amount."
     category = "boq"
+    domain = "cost_boq_compliance"
+    rule_kind = "ARITHMETIC"
     applicable_entity_types = ("boq_schedule",)
     required_fields = ("boq_item",)
     tolerance = "0.01 (ROUND_HALF_UP 2 decimals)"

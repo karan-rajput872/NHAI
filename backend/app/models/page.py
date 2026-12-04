@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 import uuid
 from sqlalchemy import (
+    JSON,
     Boolean,
     DateTime,
     ForeignKey,
@@ -58,6 +59,7 @@ class DocumentPageRecord(Base):
         nullable=False,
         default=utc_now,
     )
+    layout_metadata: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     document = relationship("DocumentRecord", back_populates="pages")

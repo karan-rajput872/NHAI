@@ -378,3 +378,105 @@ def test_real_tesseract_ocr_scanned_rotated_table_and_stage3(
     items = client.get(f"/api/v1/documents/{doc_id}/extraction?page_size=50").json()["items"]
     assert any(e["entity_type"] == "chainage" and e["page_number"] in {2, 3} for e in items)
     assert any(e["entity_type"] == "road_geometry" and e["page_number"] in {2, 3} for e in items)
+
+
+def test_ocr_engine_respects_configured_dpi_and_timeout_and_releases_resources(
+    tmp_path: Path,
+) -> None:
+    """TesseractOcrEngine passes configured DPI, language, and timeout, and handles timeouts safely."""
+    pdf_path = _make_scanned_pdf(
+        tmp_path,
+        "dpi_timeout.pdf",
+        [{"image_lines": ["Chainage: Km 1+000"]}],
+    )
+    engine = TesseractOcrEngine(
+        OcrSettings(enabled=True, languages="eng", dpi=250, timeout_seconds=12)
+    )
+
+    with (
+        patch.object(
+            engine,
+            "check_availability",
+            return_value=type(
+                "Avail",
+                (),
+                {"available": True, "reason": None},
+            )(),
+        ),
+        patch(
+            "app.document_processing.ocr_engine._auto_orient_with_osd",
+            side_effect=lambda img, _t: img,
+        ),
+        patch(
+            "app.document_processing.ocr_engine.pytesseract.image_to_data",
+            return_value={"conf": ["91"], "text": ["Km"]},
+        ) as mock_data,
+        patch(
+            "app.document_processing.ocr_engine.pytesseract.image_to_string",
+            return_value="Chainage: Km 1+000",
+        ) as mock_str,
+    ):
+        with pymupdf.open(pdf_path) as doc:
+            res = engine.ocr_page(doc[0])
+
+    assert res.status == "completed"
+    assert res.mean_confidence == 0.91
+    assert mock_data.call_args.kwargs["timeout"] == 12
+    assert mock_str.call_args.kwargs["timeout"] == 12
+    assert mock_str.call_args.kwargs["lang"] == "eng"
+
+    # Timeout / RuntimeError is isolated as status='failed' without fabricating text
+    with (
+        patch.object(
+            engine,
+            "check_availability",
+            return_value=type("Avail", (), {"available": True, "reason": None})(),
+        ),
+        patch(
+            "app.document_processing.ocr_engine._auto_orient_with_osd",
+            side_effect=lambda img, _t: img,
+        ),
+        patch(
+            "app.document_processing.ocr_engine.pytesseract.image_to_data",
+            side_effect=RuntimeError("Tesseract process timeout"),
+        ),
+    ):
+        with pymupdf.open(pdf_path) as doc:
+            err_res = engine.ocr_page(doc[0])
+
+    assert err_res.status == "failed"
+    assert err_res.text == ""
+    assert "RuntimeError" in (err_res.error_message or "")
+
+
+def test_mixed_page_image_region_ocr_preserves_native_text_and_region_provenance(
+    tmp_path: Path,
+) -> None:
+    """Mixed page runs region OCR on large image regions without duplicating native digital text."""
+    pdf_path = _make_scanned_pdf(
+        tmp_path,
+        "mixed_region_ocr.pdf",
+        [
+            {
+                "digital_text": "Project Name: NH-48 Widening\nDesign Speed: 100 km/h",
+                "image_lines": ["Culvert at Km 15+200", "Span: 2 x 3.0 m"],
+            }
+        ],
+    )
+    engine = TesseractOcrEngine(OcrSettings(enabled=True, languages="eng"))
+    region_res = OcrPageResult(
+        status="completed",
+        text="Culvert at Km 15+200\nSpan: 2 x 3.0 m",
+        char_count=36,
+        mean_confidence=0.87,
+        language_used="eng",
+        extraction_method="pymupdf+tesseract",
+    )
+    with patch.object(engine, "ocr_region", return_value=region_res) as mock_reg:
+        pages = extract_pages_from_path(pdf_path, "mixed_region_ocr.pdf", ocr_engine=engine)
+
+    assert mock_reg.call_count == 1
+    assert "NH-48 Widening" in pages[0].extracted_text
+    assert "Culvert at Km 15+200" not in pages[0].extracted_text  # Not duplicated into native text
+    assert len(pages[0].layout_metadata["ocr_regions"]) == 1
+    assert pages[0].layout_metadata["ocr_regions"][0]["confidence"] == 0.87

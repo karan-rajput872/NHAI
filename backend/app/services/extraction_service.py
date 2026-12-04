@@ -9,7 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.extraction.normalizers import EntityCandidate
-from app.extraction.table_extractor import extract_entities_from_table
+from app.extraction.table_extractor import TableRecordInput, extract_entities_from_tables
 from app.extraction.text_extractor import extract_entities_from_page_text
 from app.models.document import DocumentRecord
 from app.models.extracted_entity import ExtractedEntityRecord
@@ -91,21 +91,56 @@ def run_document_extraction(db: Session, document_id: str) -> ExtractionRunRespo
             warnings.append(f"Page {page.page_number} text extraction previously failed.")
             continue
         if page.extracted_text:
-            candidates.extend(
-                extract_entities_from_page_text(
-                    page_number=page.page_number,
-                    text=page.extracted_text,
-                )
+            layout_meta = getattr(page, "layout_metadata", None) or {}
+            body_text = layout_meta.get("filtered_body_text") or page.extracted_text
+            page_cands = extract_entities_from_page_text(
+                page_number=page.page_number,
+                text=body_text,
             )
+            if page.extraction_method == "pymupdf+tesseract":
+                ocr_conf = layout_meta.get("ocr_confidence")
+                for c in page_cands:
+                    c.extraction_method = "ocr_regex_text"
+                    attrs = dict(c.attributes or {})
+                    attrs["ocr_derived"] = True
+                    if ocr_conf is not None:
+                        attrs["ocr_confidence"] = float(ocr_conf)
+                        c.confidence = round(min(c.confidence, float(ocr_conf)), 4)
+                    c.attributes = attrs
+            candidates.extend(page_cands)
 
-    for tbl in tables:
-        candidates.extend(
-            extract_entities_from_table(
-                table_id=tbl.id,
+            for reg in layout_meta.get("ocr_regions") or []:
+                reg_text = (reg.get("text") or "").strip()
+                if not reg_text:
+                    continue
+                reg_cands = extract_entities_from_page_text(
+                    page_number=page.page_number,
+                    text=reg_text,
+                )
+                reg_conf = reg.get("confidence")
+                for c in reg_cands:
+                    c.extraction_method = "ocr_region_text"
+                    attrs = dict(c.attributes or {})
+                    attrs["ocr_derived"] = True
+                    if reg.get("bbox") is not None:
+                        attrs["ocr_bbox"] = reg["bbox"]
+                    if reg_conf is not None:
+                        attrs["ocr_confidence"] = float(reg_conf)
+                        c.confidence = round(min(c.confidence, float(reg_conf)), 4)
+                    c.attributes = attrs
+                candidates.extend(reg_cands)
+
+    if tables:
+        table_inputs = [
+            TableRecordInput(
+                id=tbl.id,
                 page_number=tbl.page_number,
+                column_count=tbl.column_count,
                 table_data=tbl.table_data,
             )
-        )
+            for tbl in tables
+        ]
+        candidates.extend(extract_entities_from_tables(table_inputs))
 
     candidates = _deduplicate_candidates(candidates)
     if pages_needing_ocr > 0:

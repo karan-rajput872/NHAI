@@ -230,6 +230,61 @@ def render_pdf_report(payload: ReportPayload) -> bytes:
     ]
     story.append(_styled_kv_table(val_rows, label_style, body_style))
 
+    # B2. Compliance & Traceability Register
+    if payload.validations:
+        story.append(_p("2A. Compliance & Validation Traceability Register", h2_style))
+        comp_data = [
+            [
+                _p("Rule / Type", label_style),
+                _p("Status / Reason", label_style),
+                _p("Standard / Verification", label_style),
+                _p("Evidence (Doc / Page)", label_style),
+                _p("Expected / Observed / Diff", label_style),
+            ]
+        ]
+        for v in payload.validations:
+            std_info = (
+                f"{v.standard_title or 'N/A'} ({v.standard_edition or 'N/A'}) "
+                f"Cl. {v.clause_reference or 'N/A'} [{v.source_verification_status}]"
+            )
+            ev_info = (
+                f"Docs: {', '.join(doc_id[:8] for doc_id in v.evidence_document_ids) or d.document_id[:8]}\n"
+                f"Pages: {', '.join(str(p) for p in v.evidence_pages) or 'N/A'}"
+            )
+            val_cmp = (
+                f"Exp: {v.expected_value or 'N/A'}\n"
+                f"Obs: {v.observed_value or 'N/A'}\n"
+                f"Diff: {v.difference or 'N/A'}"
+            )
+            comp_data.append(
+                [
+                    _p(f"{v.rule_id} ({v.domain})\n{v.evaluation_type}", body_style),
+                    _p(f"{v.validation_status}\n{v.evaluation_reason or ''}", body_style),
+                    _p(std_info, body_style),
+                    _p(ev_info, body_style),
+                    _p(val_cmp, body_style),
+                ]
+            )
+        comp_tbl = Table(
+            comp_data,
+            colWidths=[32 * mm, 28 * mm, 42 * mm, 32 * mm, 40 * mm],
+            repeatRows=1,
+        )
+        comp_tbl.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e2e8f0")),
+                    ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 4),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                    ("TOPPADDING", (0, 0), (-1, -1), 4),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ]
+            )
+        )
+        story.append(comp_tbl)
+
     # C. Severity & Review Status Summary
     story.append(_p("3. Severity & Review Status Summary", h2_style))
     sev_rows = [

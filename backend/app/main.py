@@ -1,6 +1,7 @@
 """FastAPI application entry point for DPR Intelligence."""
 
 from contextlib import asynccontextmanager
+import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -8,15 +9,28 @@ from app.api.routes.documents import router as documents_router
 from app.api.routes.extraction import router as extraction_router
 from app.api.routes.health import router as health_router
 from app.api.routes.observations import router as observations_router
+from app.api.routes.projects import router as projects_router
 from app.api.routes.reports import router as reports_router
+from app.api.routes.standards import router as standards_router
 from app.api.routes.validation import router as validation_router
 from app.core.config import get_settings
 from app.core.database import init_db
 
 
+logger = logging.getLogger(__name__)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Initialize database tables on application startup."""
+    """Initialize database tables and log storage/DB readiness warnings on startup."""
+    settings = get_settings()
+    if settings.is_production and (
+        settings.uses_local_sqlite or settings.uses_relative_upload_dir
+    ):
+        logger.warning(
+            "Production environment is configured with local SQLite or relative upload storage; "
+            "ensure a persistent volume is mounted or configure external PostgreSQL/storage."
+        )
     init_db()
     yield
 
@@ -38,6 +52,7 @@ def create_app() -> FastAPI:
         allow_credentials=False,
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["*"],
+        expose_headers=["Content-Disposition"],
     )
 
     application.include_router(health_router, prefix=settings.api_v1_prefix)
@@ -45,7 +60,9 @@ def create_app() -> FastAPI:
     application.include_router(extraction_router, prefix=settings.api_v1_prefix)
     application.include_router(validation_router, prefix=settings.api_v1_prefix)
     application.include_router(observations_router, prefix=settings.api_v1_prefix)
+    application.include_router(projects_router, prefix=settings.api_v1_prefix)
     application.include_router(reports_router, prefix=settings.api_v1_prefix)
+    application.include_router(standards_router, prefix=settings.api_v1_prefix)
 
     return application
 

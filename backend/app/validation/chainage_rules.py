@@ -20,6 +20,8 @@ class ChainageRangeConsistencyRule(ValidationRule):
     rule_name = "Chainage Range Order and Consistency"
     description = "Verifies that chainage ranges have end >= start and flags differing ranges for review."
     category = "chainage"
+    domain = "road_geometry"
+    rule_kind = "CONSISTENCY"
     applicable_entity_types = ("chainage",)
     required_fields = ("chainage_range",)
     tolerance = "0 m (exact)"
@@ -140,6 +142,8 @@ class StructureChainageConsistencyRule(ValidationRule):
     rule_name = "Structure Chainage Consistency"
     description = "Compares chainage values for structures matched by subtype and explicit identifier."
     category = "chainage"
+    domain = "road_geometry"
+    rule_kind = "CONSISTENCY"
     applicable_entity_types = ("structure",)
     required_fields = ("highway_structure",)
     tolerance = "0 m (configurable via chainage_tolerance_m)"

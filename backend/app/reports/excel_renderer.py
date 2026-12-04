@@ -90,7 +90,7 @@ def render_excel_report(payload: ReportPayload) -> bytes:
         ws_sum.append([sanitize_excel_cell(k), sanitize_excel_cell(v)])
     _style_header_and_autofit(ws_sum)
 
-    # 2. Validation_Results
+    # 2. Validation_Results (preserves original columns A..L and appends compliance traceability M..X)
     ws_val = wb.create_sheet("Validation_Results")
     ws_val.append(
         [
@@ -106,6 +106,18 @@ def render_excel_report(payload: ReportPayload) -> bytes:
             "Tolerance",
             "Rule Version",
             "Evaluated At",
+            "Project ID",
+            "Domain",
+            "Evaluation Type",
+            "Evaluation Reason",
+            "Source ID",
+            "Standard Title",
+            "Edition",
+            "Clause",
+            "Verification Status",
+            "Evidence Document",
+            "Page Number",
+            "Explanation",
         ]
     )
     for v in payload.validations:
@@ -123,6 +135,18 @@ def render_excel_report(payload: ReportPayload) -> bytes:
                 sanitize_excel_cell(v.tolerance),
                 sanitize_excel_cell(v.rule_version),
                 sanitize_excel_cell(v.evaluated_at.isoformat()),
+                sanitize_excel_cell(v.project_id or d.project_id or ""),
+                sanitize_excel_cell(v.domain),
+                sanitize_excel_cell(v.evaluation_type),
+                sanitize_excel_cell(v.evaluation_reason or ""),
+                sanitize_excel_cell(v.source_id or ""),
+                sanitize_excel_cell(v.standard_title or ""),
+                sanitize_excel_cell(v.standard_edition or ""),
+                sanitize_excel_cell(v.clause_reference or ""),
+                sanitize_excel_cell(v.source_verification_status),
+                sanitize_excel_cell(", ".join(v.evidence_document_ids) or d.document_id),
+                sanitize_excel_cell(", ".join(str(p) for p in v.evidence_pages)),
+                sanitize_excel_cell(v.explanation or v.summary),
             ]
         )
     _style_header_and_autofit(ws_val)
