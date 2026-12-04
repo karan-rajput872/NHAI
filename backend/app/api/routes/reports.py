@@ -5,7 +5,11 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app.core.database import get_db
-from app.reports.report_service import ReportGenerationError, generate_report_bytes
+from app.reports.report_service import (
+    RendererUnavailableError,
+    ReportGenerationError,
+    generate_report_bytes,
+)
 from app.schemas.observation import ObservationStatus, SeverityLevel
 from app.services.document_service import DocumentNotFoundError, InvalidIdentifierError
 
@@ -45,6 +49,11 @@ async def _serve_report(
     except DocumentNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except RendererUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
         ) from exc
     except ReportGenerationError as exc:

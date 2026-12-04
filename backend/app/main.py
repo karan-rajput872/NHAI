@@ -14,7 +14,7 @@ from app.api.routes.reports import router as reports_router
 from app.api.routes.standards import router as standards_router
 from app.api.routes.validation import router as validation_router
 from app.core.config import get_settings
-from app.core.database import bootstrap_fresh_dev_db_if_empty, init_db
+from app.core.database import bootstrap_fresh_dev_db_if_empty
 
 
 logger = logging.getLogger(__name__)
