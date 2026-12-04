@@ -144,14 +144,14 @@ def test_health_check_ok_and_db_failure_returns_503_without_secrets(
 
 
 def test_database_url_resolution_and_postgres_pooling_args() -> None:
-    """postgres:// normalizes to postgresql:// and non-SQLite uses pool_pre_ping without check_same_thread."""
+    """postgres:// normalizes to postgresql+psycopg:// and non-SQLite uses pool/timeout args without check_same_thread."""
     pg_settings = Settings(
         database_url="postgres://user:pass@db.example.com:5432/nhai",
         db_pool_size=8,
         db_max_overflow=12,
         db_pool_pre_ping=True,
     )
-    assert pg_settings.resolved_database_url == "postgresql://user:pass@db.example.com:5432/nhai"
+    assert pg_settings.resolved_database_url == "postgresql+psycopg://user:pass@db.example.com:5432/nhai"
     assert pg_settings.uses_local_sqlite is False
 
     with patch("app.core.database.create_engine") as mock_create_engine:
@@ -162,10 +162,14 @@ def test_database_url_resolution_and_postgres_pooling_args() -> None:
             pool_pre_ping=pg_settings.db_pool_pre_ping,
         )
         mock_create_engine.assert_called_once_with(
-            "postgresql://user:pass@db.example.com:5432/nhai",
+            "postgresql+psycopg://user:pass@db.example.com:5432/nhai",
             pool_size=8,
             max_overflow=12,
+            pool_timeout=30,
+            pool_recycle=1800,
             pool_pre_ping=True,
+            connect_args={"connect_timeout": 10},
+            echo=False,
             future=True,
         )
 

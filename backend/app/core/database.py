@@ -4,7 +4,7 @@ from collections.abc import Generator
 from sqlalchemy import Engine, create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
-from app.core.config import get_settings
+from app.core.config import get_settings, normalize_database_url
 
 
 class Base(DeclarativeBase):
@@ -27,20 +27,30 @@ def create_db_engine(
     database_url: str,
     pool_size: int = 5,
     max_overflow: int = 10,
+    pool_timeout: int = 30,
+    pool_recycle: int = 1800,
     pool_pre_ping: bool = True,
+    connect_timeout: int = 10,
+    sql_echo: bool = False,
 ) -> Engine:
     """Create a SQLAlchemy engine configured for SQLite or PostgreSQL/other backends."""
-    if database_url.startswith("sqlite"):
+    normalized_url = normalize_database_url(database_url, ensure_sqlite_parent=False)
+    if normalized_url.startswith("sqlite"):
         return create_engine(
-            database_url,
+            normalized_url,
             connect_args={"check_same_thread": False},
+            echo=sql_echo,
             future=True,
         )
     return create_engine(
-        database_url,
+        normalized_url,
         pool_size=pool_size,
         max_overflow=max_overflow,
+        pool_timeout=pool_timeout,
+        pool_recycle=pool_recycle,
         pool_pre_ping=pool_pre_ping,
+        connect_args={"connect_timeout": connect_timeout},
+        echo=sql_echo,
         future=True,
     )
 
@@ -50,7 +60,11 @@ engine = create_db_engine(
     _settings.resolved_database_url,
     pool_size=_settings.db_pool_size,
     max_overflow=_settings.db_max_overflow,
+    pool_timeout=_settings.db_pool_timeout,
+    pool_recycle=_settings.db_pool_recycle,
     pool_pre_ping=_settings.db_pool_pre_ping,
+    connect_timeout=_settings.db_connect_timeout,
+    sql_echo=_settings.sql_echo,
 )
 SessionLocal = sessionmaker(
     autocommit=False,
@@ -118,6 +132,26 @@ def init_db(target_engine: Engine | None = None) -> None:
                 conn.execute(
                     text("ALTER TABLE document_pages ADD COLUMN layout_metadata JSON")
                 )
+
+
+def bootstrap_fresh_dev_db_if_empty(target_engine: Engine | None = None) -> str:
+    """
+    Bootstrap an empty fresh development database without altering existing or Alembic-managed schemas.
+
+    Returns one of: "alembic_managed", "existing_unmanaged", or "bootstrapped_empty".
+    """
+    active_engine = target_engine or engine
+    inspector = inspect(active_engine)
+    existing_tables = set(inspector.get_table_names())
+
+    if "alembic_version" in existing_tables:
+        return "alembic_managed"
+
+    if existing_tables:
+        return "existing_unmanaged"
+
+    init_db(active_engine)
+    return "bootstrapped_empty"
 
 
 def get_db() -> Generator[Session, None, None]:

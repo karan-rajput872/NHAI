@@ -14,7 +14,7 @@ from app.api.routes.reports import router as reports_router
 from app.api.routes.standards import router as standards_router
 from app.api.routes.validation import router as validation_router
 from app.core.config import get_settings
-from app.core.database import init_db
+from app.core.database import bootstrap_fresh_dev_db_if_empty, init_db
 
 
 logger = logging.getLogger(__name__)
@@ -31,7 +31,17 @@ async def lifespan(_app: FastAPI):
             "Production environment is configured with local SQLite or relative upload storage; "
             "ensure a persistent volume is mounted or configure external PostgreSQL/storage."
         )
-    init_db()
+    if settings.should_auto_init_db:
+        outcome = bootstrap_fresh_dev_db_if_empty()
+        if outcome == "existing_unmanaged":
+            logger.warning(
+                "Existing non-Alembic database detected on startup; skipping automatic schema changes. "
+                "Run 'python -m app.core.migrations --stamp' and 'alembic upgrade head' to adopt."
+            )
+    else:
+        logger.info(
+            "Automatic DB initialization is disabled; schema migrations must be applied via Alembic."
+        )
     yield
 
 

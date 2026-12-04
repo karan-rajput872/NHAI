@@ -4,10 +4,57 @@ from functools import lru_cache
 from pathlib import Path
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 ENV_FILE_PATH = BACKEND_ROOT / ".env"
+
+
+def normalize_database_url(
+    raw_url: str,
+    *,
+    ensure_sqlite_parent: bool = False,
+) -> str:
+    """
+    Normalize SQLite and PostgreSQL URLs safely using SQLAlchemy URL parsing.
+
+    - Converts postgres://, postgresql://, and postgresql+psycopg2:// to postgresql+psycopg://
+    - Preserves URL-encoded passwords, special characters, query parameters, and SSL options
+    - Resolves relative SQLite paths against BACKEND_ROOT while keeping :memory: intact
+    - Never includes credentials in raised ValueError messages
+    """
+    cleaned = (raw_url or "").strip()
+    if not cleaned:
+        raise ValueError("Database URL must not be empty.")
+
+    try:
+        parsed = make_url(cleaned)
+    except ArgumentError as exc:
+        raise ValueError("Invalid database URL format.") from exc
+
+    driver = (parsed.drivername or "").lower()
+    if driver in {"postgres", "postgresql", "postgresql+psycopg2"}:
+        normalized = parsed.set(drivername="postgresql+psycopg")
+        return normalized.render_as_string(hide_password=False)
+
+    if driver == "postgresql+psycopg":
+        return parsed.render_as_string(hide_password=False)
+
+    if driver == "sqlite" or driver.startswith("sqlite+"):
+        db_name = parsed.database
+        if not db_name or db_name == ":memory:":
+            return "sqlite:///:memory:"
+        db_path = Path(db_name)
+        if not db_path.is_absolute():
+            db_path = (BACKEND_ROOT / db_path).resolve()
+        if ensure_sqlite_parent:
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+        normalized = parsed.set(database=db_path.as_posix())
+        return normalized.render_as_string(hide_password=False)
+
+    return parsed.render_as_string(hide_password=False)
 
 
 class Settings(BaseSettings):
@@ -23,7 +70,12 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./data/dpr_intelligence.db"
     db_pool_size: int = Field(default=5, ge=1, le=50)
     db_max_overflow: int = Field(default=10, ge=0, le=100)
+    db_pool_timeout: int = Field(default=30, ge=1, le=300)
+    db_pool_recycle: int = Field(default=1800, ge=60, le=86400)
     db_pool_pre_ping: bool = True
+    db_connect_timeout: int = Field(default=10, ge=1, le=120)
+    sql_echo: bool = False
+    db_auto_init: bool | None = None
     upload_storage_dir: str = "data/uploads"
     ocr_enabled: bool = True
     tesseract_cmd: str = ""
@@ -90,23 +142,21 @@ class Settings(BaseSettings):
         return upload_path
 
     @property
+    def should_auto_init_db(self) -> bool:
+        """Disable automatic create_all/migrations in production to prevent worker races."""
+        if self.is_production:
+            return False
+        if self.db_auto_init is None:
+            return True
+        return bool(self.db_auto_init)
+
+    @property
     def resolved_database_url(self) -> str:
-        url = self.database_url.strip()
-        if url.startswith("postgres://"):
-            return "postgresql://" + url.removeprefix("postgres://")
-        if url.startswith("sqlite:///./"):
-            rel_path = url.removeprefix("sqlite:///./")
-            db_path = (BACKEND_ROOT / rel_path).resolve()
-            db_path.parent.mkdir(parents=True, exist_ok=True)
-            return f"sqlite:///{db_path.as_posix()}"
-        if url.startswith("sqlite:///") and not url.startswith("sqlite:///:memory:"):
-            raw_path = url.removeprefix("sqlite:///")
-            db_path = Path(raw_path)
-            if not db_path.is_absolute():
-                db_path = (BACKEND_ROOT / db_path).resolve()
-            db_path.parent.mkdir(parents=True, exist_ok=True)
-            return f"sqlite:///{db_path.as_posix()}"
-        return url
+        return normalize_database_url(self.database_url, ensure_sqlite_parent=True)
+
+    @property
+    def masked_database_url(self) -> str:
+        return make_url(self.resolved_database_url).render_as_string(hide_password=True)
 
 
 @lru_cache
