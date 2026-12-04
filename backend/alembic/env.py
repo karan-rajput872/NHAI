@@ -85,16 +85,19 @@ def run_migrations_online() -> None:
             compare_type=True,
         )
 
-        with context.begin_transaction():
-            context.run_migrations()
+        try:
+            with context.begin_transaction():
+                context.run_migrations()
 
-        if is_sqlite:
-            fk_violations = connection.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
-            if fk_violations:
-                connection.rollback()
-                raise RuntimeError(f"SQLite foreign key check failed after migration: {fk_violations}")
-            connection.exec_driver_sql("PRAGMA foreign_keys=ON")
-            connection.commit()
+            if is_sqlite:
+                fk_violations = connection.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
+                if fk_violations:
+                    connection.rollback()
+                    raise RuntimeError(f"SQLite foreign key check failed after migration: {fk_violations}")
+        finally:
+            if is_sqlite:
+                connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+                connection.commit()
 
 
 if context.is_offline_mode():

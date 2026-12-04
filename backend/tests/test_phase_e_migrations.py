@@ -200,3 +200,31 @@ def test_alembic_migrated_db_enforces_foreign_keys_set_null_and_cascades(tmp_pat
             assert db.get(ObservationEvidenceRecord, "ev-fk") is None
     finally:
         engine.dispose()
+
+
+def test_sqlite_migration_failure_propagates_and_does_not_advance_revision(tmp_path: Path) -> None:
+    import pytest
+    from sqlalchemy import exc as sa_exc, text
+
+    db_path = tmp_path / "alembic_fail.db"
+    db_url = f"sqlite:///{db_path.as_posix()}"
+    cfg = _alembic_cfg(db_url)
+    command.upgrade(cfg, "0003_phase_c_standards_and_validation_project")
+
+    # Pre-add layout_metadata so 0004 fails with duplicate column error during migration
+    eng_pre = create_db_engine(db_url)
+    with eng_pre.begin() as conn:
+        conn.execute(text("ALTER TABLE document_pages ADD COLUMN layout_metadata JSON"))
+    eng_pre.dispose()
+
+    with pytest.raises(sa_exc.OperationalError):
+        command.upgrade(cfg, "head")
+
+    eng = create_db_engine(db_url)
+    try:
+        with eng.connect() as conn:
+            ver = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+            assert ver == "0003_phase_c_standards_and_validation_project"
+            assert conn.execute(text("PRAGMA foreign_keys")).scalar_one() == 1
+    finally:
+        eng.dispose()
