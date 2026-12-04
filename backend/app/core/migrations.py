@@ -179,8 +179,28 @@ STANDARDS_COLUMNS: set[str] = {
     "updated_at",
 }
 
-KNOWN_APP_TABLES = set(CORE_TABLES_0001.keys()) | {"projects", "standards_sources"}
-HEAD_REVISION = "0004_phase_d_layout_metadata"
+KNOWN_APP_TABLES = set(CORE_TABLES_0001.keys()) | {"projects", "standards_sources", "users", "project_memberships"}
+HEAD_REVISION = "0005_phase_f_authentication_rbac"
+
+USERS_COLUMNS: set[str] = {
+    "id",
+    "email",
+    "hashed_password",
+    "full_name",
+    "role",
+    "is_active",
+    "created_at",
+    "updated_at",
+    "last_login_at",
+}
+
+PROJECT_MEMBERSHIPS_COLUMNS: set[str] = {
+    "id",
+    "project_id",
+    "user_id",
+    "membership_role",
+    "created_at",
+}
 
 
 @dataclass
@@ -211,7 +231,14 @@ def _build_revision_specs() -> list[tuple[str, dict[str, set[str]]]]:
     spec_0004 = {t: set(cols) for t, cols in spec_0003.items()}
     spec_0004["document_pages"].add("layout_metadata")
 
+    spec_0005 = {t: set(cols) for t, cols in spec_0004.items()}
+    spec_0005["users"] = set(USERS_COLUMNS)
+    spec_0005["project_memberships"] = set(PROJECT_MEMBERSHIPS_COLUMNS)
+    spec_0005["projects"].add("owner_user_id")
+    spec_0005["documents"].add("owner_user_id")
+
     return [
+        ("0005_phase_f_authentication_rbac", spec_0005),
         ("0004_phase_d_layout_metadata", spec_0004),
         ("0003_phase_c_standards_and_validation_project", spec_0003),
         ("0002_phase_b_projects", spec_0002),

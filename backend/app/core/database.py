@@ -81,8 +81,10 @@ def init_db(target_engine: Engine | None = None) -> None:
     import app.models.observation  # noqa: F401
     import app.models.page  # noqa: F401
     import app.models.project  # noqa: F401
+    import app.models.project_membership  # noqa: F401
     import app.models.standard_source  # noqa: F401
     import app.models.table  # noqa: F401
+    import app.models.user  # noqa: F401
     import app.models.validation_result  # noqa: F401
 
     active_engine = target_engine or engine
@@ -91,6 +93,23 @@ def init_db(target_engine: Engine | None = None) -> None:
     # Safe, non-destructive additive migration for existing SQLite/SQL databases
     # created before documents.project_id existed.
     inspector = inspect(active_engine)
+    if inspector.has_table("projects"):
+        proj_cols = {col["name"] for col in inspector.get_columns("projects")}
+        if "owner_user_id" not in proj_cols:
+            with active_engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "ALTER TABLE projects ADD COLUMN owner_user_id VARCHAR(36) "
+                        "REFERENCES users(id) ON DELETE SET NULL"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_projects_owner_user_id "
+                        "ON projects (owner_user_id)"
+                    )
+                )
+
     if inspector.has_table("documents"):
         columns = {col["name"] for col in inspector.get_columns("documents")}
         if "project_id" not in columns:
@@ -105,6 +124,20 @@ def init_db(target_engine: Engine | None = None) -> None:
                     text(
                         "CREATE INDEX IF NOT EXISTS ix_documents_project_id "
                         "ON documents (project_id)"
+                    )
+                )
+        if "owner_user_id" not in columns:
+            with active_engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "ALTER TABLE documents ADD COLUMN owner_user_id VARCHAR(36) "
+                        "REFERENCES users(id) ON DELETE SET NULL"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_documents_owner_user_id "
+                        "ON documents (owner_user_id)"
                     )
                 )
 

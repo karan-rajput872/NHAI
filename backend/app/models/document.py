@@ -29,6 +29,12 @@ class DocumentRecord(Base):
         nullable=True,
         index=True,
     )
+    owner_user_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     original_filename: Mapped[str] = mapped_column(
         String(255),
         nullable=False,

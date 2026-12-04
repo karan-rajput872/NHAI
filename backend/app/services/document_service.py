@@ -127,6 +127,8 @@ def _extract_and_persist(
     storage_dir: Path,
     ocr_engine: OcrEngine | None = None,
     ocr_min_text_chars: int = 20,
+    owner_user_id: str | None = None,
+    project_id: str | None = None,
 ) -> DocumentUploadResponse:
     """Extract pages and tables from stored_path and persist to SQLite atomically."""
     uploaded_at = datetime.now(timezone.utc)
@@ -198,6 +200,8 @@ def _extract_and_persist(
 
         doc_record = DocumentRecord(
             id=document_id,
+            project_id=project_id,
+            owner_user_id=owner_user_id,
             original_filename=safe_name,
             storage_filename=storage_filename,
             document_type=document_type.value,
@@ -260,6 +264,8 @@ def _extract_and_persist(
 
         return DocumentUploadResponse(
             id=document_id,
+            project_id=project_id,
+            owner_user_id=owner_user_id,
             original_filename=safe_name,
             document_type=document_type,
             file_size_bytes=file_size_bytes,
@@ -292,6 +298,8 @@ def ingest_and_process_from_path(
     storage_dir: Path,
     ocr_settings: OcrSettings | None = None,
     ocr_engine: OcrEngine | None = None,
+    owner_user_id: str | None = None,
+    project_id: str | None = None,
 ) -> DocumentUploadResponse:
     """Validate PDF structure from a streamed temp file, store privately, extract, and persist."""
     _validate_pdf_file_structure(temp_path, None, safe_name)
@@ -319,6 +327,8 @@ def ingest_and_process_from_path(
         storage_dir=storage_dir,
         ocr_engine=active_ocr,
         ocr_min_text_chars=min_chars,
+        owner_user_id=owner_user_id,
+        project_id=project_id,
     )
 
 
@@ -367,9 +377,12 @@ def list_documents(
     status_filter: DocumentStatus | None = None,
     sort_by: str = "uploaded_at",
     sort_order: str = "desc",
+    access_clause=None,
 ) -> DocumentListResponse:
     """Return a paginated, filtered, and stably sorted list of documents."""
     filters = []
+    if access_clause is not None:
+        filters.append(access_clause)
     if search and search.strip():
         pattern = f"%{search.strip()}%"
         filters.append(DocumentRecord.original_filename.ilike(pattern))

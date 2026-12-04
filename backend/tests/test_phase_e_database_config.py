@@ -56,7 +56,12 @@ def test_should_auto_init_db_production_safety_guard() -> None:
     assert dev_disabled.should_auto_init_db is False
 
     # Even if db_auto_init=True is set, production must never auto-run create_all/migrations
-    prod_guarded = Settings(app_env="production", db_auto_init=True, cors_origins="https://dpr.nhai.gov.in")
+    prod_guarded = Settings(
+        app_env="production",
+        db_auto_init=True,
+        cors_origins="https://dpr.nhai.gov.in",
+        jwt_secret_key="test-prod-jwt-secret-key-at-least-32-chars",
+    )
     assert prod_guarded.should_auto_init_db is False
 
 
@@ -255,6 +260,7 @@ def test_production_lifespan_does_not_auto_create_tables(tmp_path: Path, monkeyp
         cors_origins="https://dpr.nhai.gov.in",
         database_url=f"sqlite:///{db_path.as_posix()}",
         db_auto_init=True,
+        jwt_secret_key="test-prod-jwt-secret-key-at-least-32-chars",
     )
     monkeypatch.setattr("app.main.get_settings", lambda: prod_settings)
     with patch("app.main.bootstrap_fresh_dev_db_if_empty") as mock_bootstrap:

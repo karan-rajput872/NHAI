@@ -2,10 +2,14 @@
 
 from functools import lru_cache
 from pathlib import Path
+import secrets
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
+
+_EPHEMERAL_DEV_JWT_SECRET = secrets.token_urlsafe(48)
+_ALLOWED_JWT_ALGORITHMS = {"HS256"}
 
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
@@ -86,6 +90,9 @@ class Settings(BaseSettings):
     standards_admin_verification_enabled: bool = False
     standards_admin_token: str = ""
     validation_min_entity_confidence: float = Field(default=0.65, ge=0.0, le=1.0)
+    jwt_secret_key: str = ""
+    jwt_algorithm: str = "HS256"
+    access_token_expire_minutes: int = Field(default=30, ge=1, le=1440)
 
     model_config = SettingsConfigDict(
         env_file=str(ENV_FILE_PATH),
@@ -94,12 +101,39 @@ class Settings(BaseSettings):
     )
 
     @model_validator(mode="after")
-    def _validate_production_cors(self) -> "Settings":
+    def _validate_production_security(self) -> "Settings":
+        if self.jwt_algorithm.strip().upper() not in _ALLOWED_JWT_ALGORITHMS:
+            raise ValueError(
+                f"Unsupported JWT_ALGORITHM '{self.jwt_algorithm}'. Allowed: {sorted(_ALLOWED_JWT_ALGORITHMS)}."
+            )
+        self.jwt_algorithm = self.jwt_algorithm.strip().upper()
+
         if self.is_production and "*" in self.cors_origin_list:
             raise ValueError(
                 "Wildcard '*' CORS origin is not permitted when APP_ENV is production."
             )
+        if self.is_production:
+            secret = self.jwt_secret_key.strip()
+            if len(secret) < 32 or secret.lower() in {
+                "changeme",
+                "secret",
+                "replace_with_secure_random_secret",
+                "dev-secret",
+            }:
+                raise ValueError(
+                    "JWT_SECRET_KEY must be set to a strong secret (>= 32 characters) when APP_ENV is production."
+                )
         return self
+
+    @property
+    def resolved_jwt_secret(self) -> str:
+        """Return configured JWT secret, or an ephemeral per-process secret in non-production."""
+        secret = self.jwt_secret_key.strip()
+        if secret:
+            return secret
+        if self.is_production:
+            raise ValueError("JWT_SECRET_KEY is required in production.")
+        return _EPHEMERAL_DEV_JWT_SECRET
 
     @property
     def is_production(self) -> bool:

@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import Settings, get_settings
 from app.core.database import create_db_engine, get_db, init_db
 from app.main import create_app
+from tests.auth_helpers import install_test_admin_auth
 
 
 def _build_pdf(text_content: str) -> bytes:
@@ -43,6 +44,7 @@ def _setup_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             db.close()
 
     app = create_app()
+    install_test_admin_auth(app)
     app.dependency_overrides[get_db] = override_get_db
     return TestClient(app), engine
 

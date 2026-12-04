@@ -4,7 +4,10 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from app.core.auth import get_current_active_user
+from app.core.authorization import require_document_access, require_project_access
 from app.core.database import get_db
+from app.models.user import UserRecord
 from app.schemas.validation import (
     ValidationCategory,
     ValidationListResponse,
@@ -38,14 +41,21 @@ router = APIRouter(prefix="/documents", tags=["validation"])
 async def validate_document(
     document_id: str,
     request: ValidationRunRequest | None = Body(default=None),
+    current_user: UserRecord = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> ValidationRunResponse:
-    """Execute Stage 4 validation rules over extracted entities of a document."""
+    """Execute Stage 4 validation rules over extracted entities of an authorized document."""
+    doc = require_document_access(db, current_user, document_id, write=True)
+    if request is not None:
+        if request.project_id:
+            require_project_access(db, current_user, request.project_id, write=False)
+        for rel_id in request.related_document_ids:
+            require_document_access(db, current_user, rel_id, write=False)
     try:
         return await run_in_threadpool(
             run_document_validation,
             db,
-            document_id,
+            doc.id,
             request,
         )
     except InvalidIdentifierError as exc:
@@ -81,13 +91,15 @@ def get_document_validations(
     validation_category: ValidationCategory | None = Query(None),
     validation_status: ValidationStatus | None = Query(None),
     rule_id: str | None = Query(None, max_length=64),
+    current_user: UserRecord = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> ValidationListResponse:
     """List validation results for a document with filtering and pagination."""
+    doc = require_document_access(db, current_user, document_id, write=False)
     try:
         return list_validation_results(
             db=db,
-            document_id=document_id,
+            document_id=doc.id,
             page=page,
             page_size=page_size,
             validation_category=validation_category,
@@ -117,26 +129,12 @@ def get_document_validations(
 )
 def get_document_validation_summary(
     document_id: str,
+    current_user: UserRecord = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> ValidationSummaryResponse:
     """Return aggregated validation status and category counts for a document."""
-    try:
-        return get_validation_summary(db=db, document_id=document_id)
-    except InvalidIdentifierError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
-    except (DocumentNotFoundError, ProjectNotFoundError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
-    except ProjectAssociationError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
+    doc = require_document_access(db, current_user, document_id, write=False)
+    return get_validation_summary(db=db, document_id=doc.id)
 
 
 @router.get(
@@ -146,13 +144,15 @@ def get_document_validation_summary(
 def get_document_validation_detail(
     document_id: str,
     validation_id: str,
+    current_user: UserRecord = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> ValidationResultResponse:
     """Return a single validation result with full provenance."""
+    doc = require_document_access(db, current_user, document_id, write=False)
     try:
         return get_validation_result(
             db=db,
-            document_id=document_id,
+            document_id=doc.id,
             validation_id=validation_id,
         )
     except InvalidIdentifierError as exc:

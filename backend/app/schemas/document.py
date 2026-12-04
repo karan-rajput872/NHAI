@@ -75,6 +75,7 @@ class DocumentUploadResponse(BaseModel):
 
     id: str
     project_id: str | None = None
+    owner_user_id: str | None = None
     original_filename: str
     document_type: DocumentType
     file_size_bytes: int
@@ -94,6 +95,7 @@ class DocumentListItem(BaseModel):
 
     id: str
     project_id: str | None = None
+    owner_user_id: str | None = None
     original_filename: str
     document_type: str
     file_size_bytes: int
@@ -126,6 +128,7 @@ class DocumentDetailResponse(BaseModel):
 
     id: str
     project_id: str | None = None
+    owner_user_id: str | None = None
     original_filename: str
     document_type: str
     file_size_bytes: int

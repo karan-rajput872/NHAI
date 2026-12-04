@@ -14,8 +14,10 @@ import app.models.extracted_entity  # noqa: F401
 import app.models.observation  # noqa: F401
 import app.models.page  # noqa: F401
 import app.models.project  # noqa: F401
+import app.models.project_membership  # noqa: F401
 import app.models.standard_source  # noqa: F401
 import app.models.table  # noqa: F401
+import app.models.user  # noqa: F401
 import app.models.validation_result  # noqa: F401
 
 config = context.config
