@@ -9,6 +9,8 @@ from sqlalchemy.orm import Session
 
 from app.models.document import DocumentRecord
 from app.models.project import ProjectRecord
+from app.models.project_membership import ProjectMembershipRecord
+from app.models.user import UserRecord
 from app.schemas.document import DocumentListItem
 from app.schemas.project import (
     ProjectCreate,
@@ -16,6 +18,9 @@ from app.schemas.project import (
     ProjectDocumentAssociationResponse,
     ProjectDocumentsListResponse,
     ProjectListResponse,
+    ProjectMembershipCreate,
+    ProjectMembershipListResponse,
+    ProjectMembershipResponse,
     ProjectResponse,
     ProjectUpdate,
 )
@@ -71,6 +76,7 @@ def _count_project_documents(db: Session, project_id: str) -> int:
 def _to_project_response(proj: ProjectRecord, doc_count: int) -> ProjectResponse:
     return ProjectResponse(
         id=proj.id,
+        owner_user_id=proj.owner_user_id,
         name=proj.name,
         description=proj.description,
         location=proj.location,
@@ -82,10 +88,15 @@ def _to_project_response(proj: ProjectRecord, doc_count: int) -> ProjectResponse
     )
 
 
-def create_project(db: Session, payload: ProjectCreate) -> ProjectResponse:
+def create_project(
+    db: Session,
+    payload: ProjectCreate,
+    owner_user_id: str | None = None,
+) -> ProjectResponse:
     """Create and persist a new infrastructure project."""
     now = datetime.now(timezone.utc)
     proj = ProjectRecord(
+        owner_user_id=owner_user_id,
         name=payload.name,
         description=payload.description.strip() if payload.description else None,
         location=payload.location.strip() if payload.location else None,
@@ -111,9 +122,20 @@ def list_projects(
     page: int = 1,
     page_size: int = 20,
     search: str | None = None,
+    allowed_project_ids: list[str] | None = None,
 ) -> ProjectListResponse:
     """List projects with pagination and optional name/location/highway search."""
     stmt = select(ProjectRecord)
+    if allowed_project_ids is not None:
+        if not allowed_project_ids:
+            return ProjectListResponse(
+                items=[],
+                total_records=0,
+                page=page,
+                page_size=page_size,
+                total_pages=0,
+            )
+        stmt = stmt.where(ProjectRecord.id.in_(allowed_project_ids))
     if search and search.strip():
         pattern = f"%{search.strip()}%"
         stmt = stmt.where(
@@ -306,3 +328,88 @@ def remove_document_from_project(
         associated=False,
         message=f"Document '{doc.original_filename}' removed from project '{proj.name}'.",
     )
+
+
+def list_project_members(db: Session, project_id: str) -> ProjectMembershipListResponse:
+    """List explicit project memberships for a project."""
+    proj = _get_project_or_raise(db, project_id)
+    rows = (
+        db.execute(
+            select(ProjectMembershipRecord)
+            .where(ProjectMembershipRecord.project_id == proj.id)
+            .order_by(ProjectMembershipRecord.created_at.asc())
+        )
+        .scalars()
+        .all()
+    )
+    return ProjectMembershipListResponse(
+        project_id=proj.id,
+        items=[ProjectMembershipResponse.model_validate(r) for r in rows],
+        total_records=len(rows),
+    )
+
+
+def add_project_member(
+    db: Session,
+    project_id: str,
+    payload: ProjectMembershipCreate,
+) -> ProjectMembershipResponse:
+    """Grant or update explicit project membership for a user."""
+    proj = _get_project_or_raise(db, project_id)
+    clean_uid = validate_uuid(payload.user_id)
+    user = db.get(UserRecord, clean_uid)
+    if user is None:
+        raise ProjectAssociationError(f"User '{clean_uid}' was not found.")
+
+    existing = db.execute(
+        select(ProjectMembershipRecord).where(
+            ProjectMembershipRecord.project_id == proj.id,
+            ProjectMembershipRecord.user_id == clean_uid,
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        existing.membership_role = payload.membership_role
+        db.commit()
+        db.refresh(existing)
+        return ProjectMembershipResponse.model_validate(existing)
+
+    rec = ProjectMembershipRecord(
+        project_id=proj.id,
+        user_id=clean_uid,
+        membership_role=payload.membership_role,
+    )
+    db.add(rec)
+    db.commit()
+    db.refresh(rec)
+    return ProjectMembershipResponse.model_validate(rec)
+
+
+def remove_project_member(db: Session, project_id: str, user_id: str) -> dict:
+    """Revoke explicit project membership for a user."""
+    proj = _get_project_or_raise(db, project_id)
+    clean_uid = validate_uuid(user_id)
+    existing = db.execute(
+        select(ProjectMembershipRecord).where(
+            ProjectMembershipRecord.project_id == proj.id,
+            ProjectMembershipRecord.user_id == clean_uid,
+        )
+    ).scalar_one_or_none()
+    if existing is None:
+        raise ProjectAssociationError(f"Membership for user '{clean_uid}' on project '{proj.id}' was not found.")
+    db.delete(existing)
+    db.commit()
+    return {"project_id": proj.id, "user_id": clean_uid, "removed": True}
+
+
+def transfer_project_ownership(db: Session, project_id: str, new_owner_user_id: str) -> ProjectResponse:
+    """Transfer project ownership to another active user (administrator-only)."""
+    proj = _get_project_or_raise(db, project_id)
+    clean_uid = validate_uuid(new_owner_user_id)
+    target_user = db.get(UserRecord, clean_uid)
+    if target_user is None or not target_user.is_active:
+        raise ProjectAssociationError(f"Active target owner '{clean_uid}' was not found.")
+    proj.owner_user_id = clean_uid
+    proj.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(proj)
+    return _to_project_response(proj, _count_project_documents(db, proj.id))

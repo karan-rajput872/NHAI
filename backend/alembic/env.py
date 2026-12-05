@@ -11,11 +11,16 @@ from app.core.database import Base
 # Import all ORM model modules so Base.metadata is complete without calling create_app() or init_db().
 import app.models.document  # noqa: F401
 import app.models.extracted_entity  # noqa: F401
+import app.models.finding_review  # noqa: F401
 import app.models.observation  # noqa: F401
 import app.models.page  # noqa: F401
 import app.models.project  # noqa: F401
+import app.models.project_membership  # noqa: F401
+import app.models.risk_intelligence  # noqa: F401
 import app.models.standard_source  # noqa: F401
+import app.models.storage_audit  # noqa: F401
 import app.models.table  # noqa: F401
+import app.models.user  # noqa: F401
 import app.models.validation_result  # noqa: F401
 
 config = context.config

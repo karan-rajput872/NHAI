@@ -13,6 +13,7 @@ from app.extraction.normalizers import normalize_chainage, normalize_dimension, 
 from app.extraction.table_extractor import extract_entities_from_table
 from app.extraction.text_extractor import extract_entities_from_page_text
 from app.main import create_app
+from tests.auth_helpers import install_test_admin_auth
 from app.models.document import DocumentRecord
 from app.models.extracted_entity import ExtractedEntityRecord
 from app.models.page import DocumentPageRecord
@@ -105,6 +106,7 @@ def _create_isolated_client(tmp_path: Path):
         )
 
     app = create_app()
+    install_test_admin_auth(app)
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_settings] = override_get_settings
     client = TestClient(app)

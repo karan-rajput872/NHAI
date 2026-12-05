@@ -5,19 +5,38 @@ from sqlalchemy import asc, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from app.core.auth import get_current_active_user, require_admin, require_engineer_or_admin
+from app.core.authorization import (
+    accessible_project_ids,
+    require_document_access,
+    require_project_access,
+)
 from app.core.database import get_db
 from app.models.document import DocumentRecord
+from app.models.user import UserRecord
 from app.schemas.project import (
+    OwnershipTransferRequest,
     ProjectCreate,
     ProjectDeleteResponse,
     ProjectDocumentAssociationResponse,
     ProjectDocumentsListResponse,
     ProjectListResponse,
+    ProjectMembershipCreate,
+    ProjectMembershipListResponse,
+    ProjectMembershipResponse,
     ProjectResponse,
     ProjectUpdate,
     ProjectValidationRequest,
 )
-from app.schemas.validation import ValidationRunRequest, ValidationRunResponse
+from app.schemas.validation import (
+    ProjectReviewRequiredResponse,
+    ProjectValidationListResponse,
+    ProjectValidationSummaryResponse,
+    ValidationCategory,
+    ValidationRunRequest,
+    ValidationRunResponse,
+    ValidationStatus,
+)
 from app.services.document_service import (
     DatabaseOperationError,
     DocumentNotFoundError,
@@ -28,16 +47,25 @@ from app.services.project_service import (
     ProjectAssociationError,
     ProjectConflictError,
     ProjectNotFoundError,
+    add_project_member,
     associate_document_with_project,
     create_project,
     delete_project,
     get_project_detail,
     list_project_documents,
+    list_project_members,
     list_projects,
     remove_document_from_project,
+    remove_project_member,
+    transfer_project_ownership,
     update_project,
 )
-from app.validation.validation_service import run_document_validation
+from app.validation.validation_service import (
+    get_project_validation_summary,
+    list_project_review_required_findings,
+    list_project_validation_results,
+    run_document_validation,
+)
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
@@ -45,11 +73,12 @@ router = APIRouter(prefix="/projects", tags=["projects"])
 @router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
 def create_project_endpoint(
     payload: ProjectCreate,
+    current_user: UserRecord = Depends(require_engineer_or_admin),
     db: Session = Depends(get_db),
 ) -> ProjectResponse:
-    """Create a new engineering project."""
+    """Create a new engineering project owned by the authenticated user."""
     try:
-        return create_project(db=db, payload=payload)
+        return create_project(db=db, payload=payload, owner_user_id=current_user.id)
     except DatabaseOperationError as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -62,39 +91,42 @@ def list_projects_endpoint(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     search: str | None = Query(None, max_length=200),
+    current_user: UserRecord = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> ProjectListResponse:
-    """List projects with pagination and optional search."""
-    return list_projects(db=db, page=page, page_size=page_size, search=search)
+    """List authorized projects with pagination and optional search."""
+    allowed_ids = accessible_project_ids(db, current_user)
+    return list_projects(
+        db=db,
+        page=page,
+        page_size=page_size,
+        search=search,
+        allowed_project_ids=allowed_ids,
+    )
 
 
 @router.get("/{project_id}", response_model=ProjectResponse)
 def get_project_endpoint(
     project_id: str,
+    current_user: UserRecord = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> ProjectResponse:
     """Retrieve project details and document count."""
-    try:
-        return get_project_detail(db=db, project_id=project_id)
-    except InvalidIdentifierError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    except ProjectNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    proj = require_project_access(db, current_user, project_id, write=False)
+    return get_project_detail(db=db, project_id=proj.id)
 
 
 @router.patch("/{project_id}", response_model=ProjectResponse)
 def update_project_endpoint(
     project_id: str,
     payload: ProjectUpdate,
+    current_user: UserRecord = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> ProjectResponse:
-    """Update project metadata."""
+    """Update project metadata (owner ENGINEER or ADMIN only)."""
+    proj = require_project_access(db, current_user, project_id, write=True)
     try:
-        return update_project(db=db, project_id=project_id, payload=payload)
-    except InvalidIdentifierError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    except ProjectNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        return update_project(db=db, project_id=proj.id, payload=payload)
     except DatabaseOperationError as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -105,15 +137,13 @@ def update_project_endpoint(
 @router.delete("/{project_id}", response_model=ProjectDeleteResponse)
 def delete_project_endpoint(
     project_id: str,
+    current_user: UserRecord = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> ProjectDeleteResponse:
     """Delete a project safely while preserving and unassigning its documents."""
+    proj = require_project_access(db, current_user, project_id, write=True)
     try:
-        return delete_project(db=db, project_id=project_id)
-    except InvalidIdentifierError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    except ProjectNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        return delete_project(db=db, project_id=proj.id)
     except DatabaseOperationError as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -124,15 +154,12 @@ def delete_project_endpoint(
 @router.get("/{project_id}/documents", response_model=ProjectDocumentsListResponse)
 def list_project_documents_endpoint(
     project_id: str,
+    current_user: UserRecord = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> ProjectDocumentsListResponse:
-    """List documents associated with a project."""
-    try:
-        return list_project_documents(db=db, project_id=project_id)
-    except InvalidIdentifierError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    except ProjectNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    """List documents associated with an authorized project."""
+    proj = require_project_access(db, current_user, project_id, write=False)
+    return list_project_documents(db=db, project_id=proj.id)
 
 
 @router.post(
@@ -142,19 +169,18 @@ def list_project_documents_endpoint(
 def associate_project_document_endpoint(
     project_id: str,
     document_id: str,
+    current_user: UserRecord = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> ProjectDocumentAssociationResponse:
-    """Associate an existing document with a project."""
+    """Associate an existing authorized document with an authorized project."""
+    proj = require_project_access(db, current_user, project_id, write=True)
+    doc = require_document_access(db, current_user, document_id, write=True)
     try:
         return associate_document_with_project(
             db=db,
-            project_id=project_id,
-            document_id=document_id,
+            project_id=proj.id,
+            document_id=doc.id,
         )
-    except InvalidIdentifierError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    except (ProjectNotFoundError, DocumentNotFoundError) as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ProjectConflictError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except DatabaseOperationError as exc:
@@ -171,19 +197,18 @@ def associate_project_document_endpoint(
 def remove_project_document_endpoint(
     project_id: str,
     document_id: str,
+    current_user: UserRecord = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> ProjectDocumentAssociationResponse:
     """Remove a document association from a project without deleting the document."""
+    proj = require_project_access(db, current_user, project_id, write=True)
+    doc = require_document_access(db, current_user, document_id, write=True)
     try:
         return remove_document_from_project(
             db=db,
-            project_id=project_id,
-            document_id=document_id,
+            project_id=proj.id,
+            document_id=doc.id,
         )
-    except InvalidIdentifierError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    except (ProjectNotFoundError, DocumentNotFoundError) as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ProjectAssociationError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except DatabaseOperationError as exc:
@@ -193,16 +218,85 @@ def remove_project_document_endpoint(
         ) from exc
 
 
+@router.get("/{project_id}/members", response_model=ProjectMembershipListResponse)
+def list_project_members_endpoint(
+    project_id: str,
+    current_user: UserRecord = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+) -> ProjectMembershipListResponse:
+    """List explicit project memberships (owner ENGINEER or ADMIN)."""
+    proj = require_project_access(db, current_user, project_id, write=True)
+    return list_project_members(db=db, project_id=proj.id)
+
+
+@router.post("/{project_id}/members", response_model=ProjectMembershipResponse, status_code=status.HTTP_201_CREATED)
+def add_project_member_endpoint(
+    project_id: str,
+    payload: ProjectMembershipCreate,
+    current_user: UserRecord = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+) -> ProjectMembershipResponse:
+    """Grant explicit project membership to a user (owner ENGINEER or ADMIN)."""
+    proj = require_project_access(db, current_user, project_id, write=True)
+    try:
+        return add_project_member(db=db, project_id=proj.id, payload=payload)
+    except InvalidIdentifierError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except ProjectAssociationError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.delete("/{project_id}/members/{user_id}")
+def remove_project_member_endpoint(
+    project_id: str,
+    user_id: str,
+    current_user: UserRecord = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Revoke explicit project membership (owner ENGINEER or ADMIN)."""
+    proj = require_project_access(db, current_user, project_id, write=True)
+    try:
+        return remove_project_member(db=db, project_id=proj.id, user_id=user_id)
+    except InvalidIdentifierError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except ProjectAssociationError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.post("/{project_id}/transfer-ownership", response_model=ProjectResponse)
+def transfer_project_ownership_endpoint(
+    project_id: str,
+    payload: OwnershipTransferRequest,
+    _admin: UserRecord = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> ProjectResponse:
+    """Administratively transfer project ownership to another active user."""
+    try:
+        clean_proj_id = validate_uuid(project_id)
+        return transfer_project_ownership(
+            db=db,
+            project_id=clean_proj_id,
+            new_owner_user_id=payload.new_owner_user_id,
+        )
+    except InvalidIdentifierError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except ProjectNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ProjectAssociationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
 @router.post("/{project_id}/validate", response_model=ValidationRunResponse)
 async def validate_project_documents_endpoint(
     project_id: str,
     request: ProjectValidationRequest | None = Body(default=None),
+    current_user: UserRecord = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> ValidationRunResponse:
-    """Run Stage 4 cross-document validation across all (or selected) documents in a project."""
+    """Run Stage 4 cross-document validation across all (or selected) documents in an authorized project."""
+    proj = require_project_access(db, current_user, project_id, write=True)
     try:
-        norm_proj_id = validate_uuid(project_id)
-        get_project_detail(db=db, project_id=norm_proj_id)
+        norm_proj_id = proj.id
         project_docs = (
             db.execute(
                 select(DocumentRecord)
@@ -220,6 +314,10 @@ async def validate_project_documents_endpoint(
 
         req = request or ProjectValidationRequest()
         primary_id = req.primary_document_id or project_docs[0].id
+        require_document_access(db, current_user, primary_id, write=False)
+        for rel_id in req.related_document_ids:
+            require_document_access(db, current_user, rel_id, write=False)
+
         val_req = ValidationRunRequest(
             project_id=norm_proj_id,
             related_document_ids=req.related_document_ids,
@@ -242,3 +340,56 @@ async def validate_project_documents_endpoint(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=str(exc),
         ) from exc
+
+
+@router.get("/{project_id}/validations", response_model=ProjectValidationListResponse)
+def list_project_validations_endpoint(
+    project_id: str,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=200),
+    validation_category: ValidationCategory | None = Query(None),
+    validation_status: ValidationStatus | None = Query(None),
+    rule_id: str | None = Query(None, max_length=64),
+    current_user: UserRecord = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+) -> ProjectValidationListResponse:
+    """List all validation results scoped to an authorized project."""
+    proj = require_project_access(db, current_user, project_id, write=False)
+    return list_project_validation_results(
+        db=db,
+        project_id=proj.id,
+        page=page,
+        page_size=page_size,
+        validation_category=validation_category,
+        validation_status=validation_status,
+        rule_id=rule_id,
+    )
+
+
+@router.get("/{project_id}/validations/summary", response_model=ProjectValidationSummaryResponse)
+def get_project_validation_summary_endpoint(
+    project_id: str,
+    current_user: UserRecord = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+) -> ProjectValidationSummaryResponse:
+    """Return aggregated validation counts across all documents in an authorized project."""
+    proj = require_project_access(db, current_user, project_id, write=False)
+    return get_project_validation_summary(db=db, project_id=proj.id)
+
+
+@router.get("/{project_id}/validations/review-required", response_model=ProjectReviewRequiredResponse)
+def list_project_review_required_endpoint(
+    project_id: str,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=200),
+    current_user: UserRecord = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+) -> ProjectReviewRequiredResponse:
+    """List REVIEW_REQUIRED findings across all documents in an authorized project."""
+    proj = require_project_access(db, current_user, project_id, write=False)
+    return list_project_review_required_findings(
+        db=db,
+        project_id=proj.id,
+        page=page,
+        page_size=page_size,
+    )

@@ -17,6 +17,7 @@ from app.document_processing.ocr_engine import (
 )
 from app.document_processing.pdf_processor import extract_pages_from_path
 from app.main import app
+from tests.auth_helpers import install_test_admin_auth
 
 
 def _render_text_image_bytes(
@@ -134,6 +135,7 @@ def _configured_test_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     init_db(test_engine)
     db_mod.engine = test_engine
     db_mod.SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
+    install_test_admin_auth(app)
     return TestClient(app)
 
 

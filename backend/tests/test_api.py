@@ -1,16 +1,17 @@
 """Backend API tests for health check, PDF extraction, and invalid file handling."""
 
 from pathlib import Path
-import fitz
+import pymupdf
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings, get_settings
 from app.main import create_app
+from tests.auth_helpers import install_test_admin_auth
 
 
 def _build_sample_pdf(pages_text: list[str]) -> bytes:
     """Create an in-memory multi-page PDF using PyMuPDF."""
-    doc = fitz.open()
+    doc = pymupdf.open()
     for text in pages_text:
         page = doc.new_page()
         page.insert_text((72, 72), text)
@@ -21,6 +22,7 @@ def _build_sample_pdf(pages_text: list[str]) -> bytes:
 
 def test_health_check() -> None:
     app = create_app()
+    install_test_admin_auth(app)
     client = TestClient(app)
 
     response = client.get("/api/v1/health")
@@ -34,6 +36,7 @@ def test_health_check() -> None:
 
 def test_process_valid_pdf_extracts_pages_and_text() -> None:
     app = create_app()
+    install_test_admin_auth(app)
     client = TestClient(app)
 
     pdf_bytes = _build_sample_pdf(
@@ -62,6 +65,7 @@ def test_process_valid_pdf_extracts_pages_and_text() -> None:
 
 def test_rejects_non_pdf_extension() -> None:
     app = create_app()
+    install_test_admin_auth(app)
     client = TestClient(app)
 
     response = client.post(
@@ -75,6 +79,7 @@ def test_rejects_non_pdf_extension() -> None:
 
 def test_rejects_fake_pdf_magic_bytes() -> None:
     app = create_app()
+    install_test_admin_auth(app)
     client = TestClient(app)
 
     response = client.post(
@@ -88,6 +93,7 @@ def test_rejects_fake_pdf_magic_bytes() -> None:
 
 def test_rejects_corrupted_pdf() -> None:
     app = create_app()
+    install_test_admin_auth(app)
     client = TestClient(app)
 
     response = client.post(
@@ -101,6 +107,7 @@ def test_rejects_corrupted_pdf() -> None:
 
 def test_rejects_empty_pdf() -> None:
     app = create_app()
+    install_test_admin_auth(app)
     client = TestClient(app)
 
     response = client.post(
@@ -114,6 +121,7 @@ def test_rejects_empty_pdf() -> None:
 
 def test_rejects_oversized_pdf(tmp_path: Path) -> None:
     app = create_app()
+    install_test_admin_auth(app)
     app.dependency_overrides[get_settings] = lambda: Settings(
         max_upload_size_mb=1,
         temp_upload_dir=str(tmp_path),

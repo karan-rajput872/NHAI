@@ -17,6 +17,10 @@ const SEGMENT_LABELS: Record<string, string> = {
   comparison: 'Cross-Document Comparison',
   review: 'Review & Approval',
   reports: 'Reports & Exports',
+  risks: 'Risk Intelligence',
+  login: 'Sign In',
+  admin: 'Admin',
+  diagnostics: 'Diagnostics',
 };
 
 function buildBreadcrumbs(pathname: string): BreadcrumbItem[] {
@@ -38,7 +42,7 @@ function buildBreadcrumbs(pathname: string): BreadcrumbItem[] {
       if (prev === 'projects') {
         label =
           segment === 'default'
-            ? 'Temporary Session Workspace'
+            ? 'Temporary session'
             : `Project: ${segment}`;
       } else if (prev === 'evidence') {
         label = segment === 'latest' ? 'Session Preview' : `Finding ${segment}`;

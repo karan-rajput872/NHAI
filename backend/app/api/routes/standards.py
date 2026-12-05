@@ -4,8 +4,11 @@ import hmac
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
+from app.core.auth import get_current_active_user, require_admin, require_engineer_or_admin
+from app.core.authorization import require_document_access
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
+from app.models.user import UserRecord
 from app.schemas.standards import (
     SourceVerificationStatus,
     StandardSourceCreate,
@@ -56,6 +59,7 @@ def _require_admin_verification_gate(
 @router.post("", response_model=StandardSourceResponse, status_code=status.HTTP_201_CREATED)
 def create_standard_endpoint(
     payload: StandardSourceCreate,
+    _user: UserRecord = Depends(require_engineer_or_admin),
     db: Session = Depends(get_db),
 ) -> StandardSourceResponse:
     """Register a standard source in SOURCE_UNVERIFIED state."""
@@ -76,6 +80,7 @@ def list_standards_endpoint(
     edition: str | None = Query(None, max_length=64),
     verification_status: SourceVerificationStatus | None = Query(None),
     publication_year: int | None = Query(None, ge=1900, le=2100),
+    _user: UserRecord = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> StandardSourceListResponse:
     """List registered engineering standard sources with filtering and pagination."""
@@ -94,15 +99,14 @@ def list_standards_endpoint(
 @router.get("/readiness")
 def get_compliance_domain_readiness(
     document_id: str | None = Query(default=None),
+    current_user: UserRecord = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> dict:
     """Return structured compliance readiness across the 6 engineering domains."""
     norm_doc_id = None
     if document_id is not None:
-        try:
-            norm_doc_id = validate_uuid(document_id)
-        except InvalidIdentifierError as exc:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        doc = require_document_access(db, current_user, document_id, write=False)
+        norm_doc_id = doc.id
     return {
         "document_id": norm_doc_id,
         "domains": compute_domain_readiness(db=db, document_id=norm_doc_id),
@@ -112,6 +116,7 @@ def get_compliance_domain_readiness(
 @router.get("/{source_id}", response_model=StandardSourceResponse)
 def get_standard_endpoint(
     source_id: str,
+    _user: UserRecord = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> StandardSourceResponse:
     """Retrieve a single standard source record."""
@@ -127,6 +132,7 @@ def get_standard_endpoint(
 def update_standard_endpoint(
     source_id: str,
     payload: StandardSourceUpdate,
+    _user: UserRecord = Depends(require_engineer_or_admin),
     db: Session = Depends(get_db),
 ) -> StandardSourceResponse:
     """Update a standard source; substantive edits reset VERIFIED status."""
@@ -146,6 +152,7 @@ def update_standard_endpoint(
 def verify_standard_endpoint(
     source_id: str,
     payload: StandardSourceVerifyRequest,
+    _admin: UserRecord = Depends(require_admin),
     _gate: None = Depends(_require_admin_verification_gate),
     db: Session = Depends(get_db),
 ) -> StandardSourceResponse:
@@ -166,6 +173,7 @@ def verify_standard_endpoint(
 def deprecate_standard_endpoint(
     source_id: str,
     payload: StandardSourceDeprecateRequest,
+    _admin: UserRecord = Depends(require_admin),
     _gate: None = Depends(_require_admin_verification_gate),
     db: Session = Depends(get_db),
 ) -> StandardSourceResponse:

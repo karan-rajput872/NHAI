@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import Settings, get_settings
 from app.core.database import create_db_engine, get_db, init_db
 from app.main import create_app
+from tests.auth_helpers import install_test_admin_auth
 
 
 def _build_pdf_bytes(text_content: str) -> bytes:
@@ -26,7 +27,11 @@ def _build_pdf_bytes(text_content: str) -> bytes:
 def test_production_rejects_wildcard_cors() -> None:
     """Wildcard '*' CORS origin must be rejected when APP_ENV is production."""
     with pytest.raises(ValidationError, match="Wildcard '\\*' CORS origin"):
-        Settings(app_env="production", cors_origins="*")
+        Settings(
+            app_env="production",
+            cors_origins="*",
+            jwt_secret_key="test-prod-jwt-secret-key-at-least-32-chars",
+        )
 
     # Local dev still preserves explicit localhost defaults
     dev_settings = Settings(app_env="development", cors_origins="http://localhost:5173")
@@ -39,6 +44,7 @@ def test_cors_allowed_disallowed_and_exposed_content_disposition(
     """CORS allows configured origins, blocks unknown origins, and exposes Content-Disposition."""
     db_file = tmp_path / "cors_test.db"
     monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-prod-jwt-secret-key-at-least-32-chars")
     monkeypatch.setenv("CORS_ORIGINS", "https://dpr-frontend.vercel.app")
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file.as_posix()}")
     monkeypatch.setenv("UPLOAD_STORAGE_DIR", str(tmp_path / "uploads"))
@@ -46,7 +52,10 @@ def test_cors_allowed_disallowed_and_exposed_content_disposition(
     get_settings.cache_clear()
 
     try:
+        monkeypatch.setenv("JWT_SECRET_KEY", "test-prod-jwt-secret-key-at-least-32-chars")
+        get_settings.cache_clear()
         app = create_app()
+        install_test_admin_auth(app)
         engine = create_db_engine(f"sqlite:///{db_file.as_posix()}")
         init_db(engine)
         SessionFactory = sessionmaker(autocommit=False, autoflush=False, bind=engine, class_=Session)
@@ -100,7 +109,10 @@ def test_health_check_ok_and_db_failure_returns_503_without_secrets(
     get_settings.cache_clear()
 
     try:
+        monkeypatch.setenv("JWT_SECRET_KEY", "test-prod-jwt-secret-key-at-least-32-chars")
+        get_settings.cache_clear()
         app = create_app()
+        install_test_admin_auth(app)
         engine = create_db_engine(f"sqlite:///{db_file.as_posix()}")
         init_db(engine)
         SessionFactory = sessionmaker(autocommit=False, autoflush=False, bind=engine, class_=Session)
@@ -205,10 +217,14 @@ def test_custom_storage_dirs_and_report_download_headers(
             upload_storage_dir=str(upload_dir),
             temp_upload_dir=str(temp_dir),
             ocr_enabled=False,
+            jwt_secret_key="test-prod-jwt-secret-key-at-least-32-chars",
         )
 
     try:
+        monkeypatch.setenv("JWT_SECRET_KEY", "test-prod-jwt-secret-key-at-least-32-chars")
+        get_settings.cache_clear()
         app = create_app()
+        install_test_admin_auth(app)
         app.dependency_overrides[get_db] = override_db
         app.dependency_overrides[get_settings] = override_settings
         client = TestClient(app)
@@ -232,5 +248,43 @@ def test_custom_storage_dirs_and_report_download_headers(
         assert rep.headers.get("access-control-allow-origin") == "https://dpr.example.com"
         assert "content-disposition" in rep.headers.get("access-control-expose-headers", "").lower()
         assert "nh48_volume1_review_report.pdf" in rep.headers.get("content-disposition", "")
+    finally:
+        get_settings.cache_clear()
+
+
+def test_cors_normalizes_trailing_slashes_and_permits_vercel_production_origin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Trailing slashes in CORS_ORIGINS must normalize so exact Vercel origins match."""
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-prod-jwt-secret-key-at-least-32-chars")
+    monkeypatch.setenv(
+        "CORS_ORIGINS",
+        "https://highwayauthority.vercel.app/, https://highwayauthority-git-main-priyanshukaran25-5139.vercel.app",
+    )
+    get_settings.cache_clear()
+    try:
+        app = create_app()
+        client = TestClient(app)
+
+        pre = client.options(
+            "/api/v1/health",
+            headers={
+                "Origin": "https://highwayauthority.vercel.app",
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        assert pre.status_code == 200
+        assert pre.headers.get("access-control-allow-origin") == "https://highwayauthority.vercel.app"
+
+        blocked = client.options(
+            "/api/v1/health",
+            headers={
+                "Origin": "https://untrusted-site.example.com",
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        assert blocked.status_code == 400
+        assert blocked.headers.get("access-control-allow-origin") is None
     finally:
         get_settings.cache_clear()

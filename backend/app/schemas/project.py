@@ -52,6 +52,7 @@ class ProjectResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
+    owner_user_id: str | None = None
     name: str
     description: str | None = None
     location: str | None = None
@@ -88,6 +89,39 @@ class ProjectDocumentsListResponse(BaseModel):
     project_name: str
     items: list[DocumentListItem]
     total_records: int
+
+
+class ProjectMembershipCreate(BaseModel):
+    """Grant a user (e.g., REVIEWER) explicit access to a project."""
+
+    user_id: str = Field(..., min_length=1, max_length=36)
+    membership_role: str = Field(default="REVIEWER", pattern="^(REVIEWER|CONTRIBUTOR)$")
+
+
+class ProjectMembershipResponse(BaseModel):
+    """Persisted project membership summary."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    project_id: str
+    user_id: str
+    membership_role: str
+    created_at: datetime
+
+
+class ProjectMembershipListResponse(BaseModel):
+    """List of explicit project memberships."""
+
+    project_id: str
+    items: list[ProjectMembershipResponse]
+    total_records: int
+
+
+class OwnershipTransferRequest(BaseModel):
+    """Administrator-only ownership reassignment request."""
+
+    new_owner_user_id: str = Field(..., min_length=1, max_length=36)
 
 
 class ProjectDocumentAssociationResponse(BaseModel):

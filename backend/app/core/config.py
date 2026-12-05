@@ -2,10 +2,14 @@
 
 from functools import lru_cache
 from pathlib import Path
+import secrets
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
+
+_EPHEMERAL_DEV_JWT_SECRET = secrets.token_urlsafe(48)
+_ALLOWED_JWT_ALGORITHMS = {"HS256"}
 
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
@@ -65,6 +69,7 @@ class Settings(BaseSettings):
     app_env: str = "development"
     api_v1_prefix: str = "/api/v1"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    cors_origin_regex: str = ""
     max_upload_size_mb: int = Field(default=25, gt=0)
     temp_upload_dir: str = ".tmp_uploads"
     database_url: str = "sqlite:///./data/dpr_intelligence.db"
@@ -77,6 +82,11 @@ class Settings(BaseSettings):
     sql_echo: bool = False
     db_auto_init: bool | None = None
     upload_storage_dir: str = "data/uploads"
+    storage_quarantine_dir: str = ""
+    storage_orphan_grace_period_hours: int = Field(default=72, ge=0, le=8760)
+    storage_quarantine_retention_days: int = Field(default=30, ge=0, le=3650)
+    storage_cleanup_enabled: bool = False
+    storage_max_audit_items: int = Field(default=500, ge=1, le=10000)
     ocr_enabled: bool = True
     tesseract_cmd: str = ""
     ocr_languages: str = "eng"
@@ -86,6 +96,16 @@ class Settings(BaseSettings):
     standards_admin_verification_enabled: bool = False
     standards_admin_token: str = ""
     validation_min_entity_confidence: float = Field(default=0.65, ge=0.0, le=1.0)
+    jwt_secret_key: str = ""
+    jwt_algorithm: str = "HS256"
+    access_token_expire_minutes: int = Field(default=30, ge=1, le=1440)
+    require_postgres_in_production: bool = False
+    ai_provider_enabled: bool = False
+    ai_provider_name: str = ""
+    ai_api_key: str = ""
+    rate_limit_auth_per_minute: int = Field(default=30, ge=1, le=1000)
+    trust_proxy_headers: bool = False
+    log_level: str = "INFO"
 
     model_config = SettingsConfigDict(
         env_file=str(ENV_FILE_PATH),
@@ -94,12 +114,51 @@ class Settings(BaseSettings):
     )
 
     @model_validator(mode="after")
-    def _validate_production_cors(self) -> "Settings":
+    def _validate_production_security(self) -> "Settings":
+        if self.jwt_algorithm.strip().upper() not in _ALLOWED_JWT_ALGORITHMS:
+            raise ValueError(
+                f"Unsupported JWT_ALGORITHM '{self.jwt_algorithm}'. Allowed: {sorted(_ALLOWED_JWT_ALGORITHMS)}."
+            )
+        self.jwt_algorithm = self.jwt_algorithm.strip().upper()
+
         if self.is_production and "*" in self.cors_origin_list:
             raise ValueError(
                 "Wildcard '*' CORS origin is not permitted when APP_ENV is production."
             )
+        if self.is_production and self.cors_origin_regex.strip() in {".*", "^.*$"}:
+            raise ValueError(
+                "Unrestricted CORS_ORIGIN_REGEX is not permitted when APP_ENV is production."
+            )
+        if self.is_production:
+            if self.require_postgres_in_production and self.uses_local_sqlite:
+                raise ValueError(
+                    "SQLite is not permitted when APP_ENV is production and REQUIRE_POSTGRES_IN_PRODUCTION is true."
+                )
+            secret = self.jwt_secret_key.strip()
+            if len(secret) < 32 or secret.lower() in {
+                "changeme",
+                "secret",
+                "replace_with_secure_random_secret",
+                "dev-secret",
+            }:
+                raise ValueError(
+                    "JWT_SECRET_KEY must be set to a strong secret (>= 32 characters) when APP_ENV is production."
+                )
+            if self.ai_provider_enabled and not self.ai_api_key.strip():
+                raise ValueError(
+                    "AI_API_KEY must be configured when AI_PROVIDER_ENABLED is true in production."
+                )
         return self
+
+    @property
+    def resolved_jwt_secret(self) -> str:
+        """Return configured JWT secret, or an ephemeral per-process secret in non-production."""
+        secret = self.jwt_secret_key.strip()
+        if secret:
+            return secret
+        if self.is_production:
+            raise ValueError("JWT_SECRET_KEY is required in production.")
+        return _EPHEMERAL_DEV_JWT_SECRET
 
     @property
     def is_production(self) -> bool:
@@ -120,9 +179,9 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [
-            origin.strip()
+            origin.strip().rstrip("/")
             for origin in self.cors_origins.split(",")
-            if origin.strip()
+            if origin.strip().rstrip("/")
         ]
 
     @property
@@ -140,6 +199,17 @@ class Settings(BaseSettings):
             upload_path = BACKEND_ROOT / upload_path
         upload_path.mkdir(parents=True, exist_ok=True)
         return upload_path
+
+    @property
+    def resolved_quarantine_dir(self) -> Path:
+        if self.storage_quarantine_dir.strip():
+            q_path = Path(self.storage_quarantine_dir.strip())
+            if not q_path.is_absolute():
+                q_path = BACKEND_ROOT / q_path
+        else:
+            q_path = self.resolved_upload_dir / ".quarantine"
+        q_path.mkdir(parents=True, exist_ok=True)
+        return q_path
 
     @property
     def should_auto_init_db(self) -> bool:

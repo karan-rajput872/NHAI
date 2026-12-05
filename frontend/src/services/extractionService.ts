@@ -1,8 +1,4 @@
-import {
-  API_BASE_URL,
-  parseErrorResponse,
-  PendingBackendEndpointError,
-} from './api';
+import { PendingBackendEndpointError, requestJson } from './api';
 import type { ExtractionRecord } from '../types/extraction';
 
 /**
@@ -26,18 +22,10 @@ export async function getProjectExtraction(
     throw new PendingBackendEndpointError(path, 501);
   }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, { signal });
-  if (!response.ok) {
-    if ([404, 405, 501].includes(response.status)) {
-      throw new PendingBackendEndpointError(path, response.status);
-    }
-    throw new Error(
-      await parseErrorResponse(
-        response,
-        'Failed to fetch extracted engineering parameters',
-      ),
-    );
-  }
-
-  return response.json() as Promise<ExtractionRecord>;
+  return requestJson<ExtractionRecord>(
+    path,
+    { signal },
+    'Failed to fetch extracted engineering parameters',
+    true,
+  );
 }

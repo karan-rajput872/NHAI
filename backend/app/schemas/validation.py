@@ -22,6 +22,7 @@ class ValidationCategory(str, Enum):
     GEOMETRY = "geometry"
     PAVEMENT = "pavement"
     STRUCTURE = "structure"
+    DRAINAGE = "drainage"
     BOQ = "boq"
     COST = "cost"
     ENGINEERING_REQUIREMENT = "engineering_requirement"
@@ -38,7 +39,10 @@ class SourceReference(BaseModel):
     field_name: str
     raw_value: str
     normalized_value: str | None = None
+    original_unit: str | None = None
     normalized_unit: str | None = None
+    extraction_method: str | None = None
+    confidence: float | None = None
     source_text: str
 
 
@@ -123,3 +127,65 @@ class ValidationRunResponse(BaseModel):
     counts_by_status: dict[str, int]
     counts_by_category: dict[str, int]
     evaluated_at: datetime
+
+
+class RuleMetadataResponse(BaseModel):
+    """Metadata describing a registered deterministic validation rule."""
+
+    rule_id: str
+    rule_name: str
+    rule_version: str
+    domain: str
+    category: str
+    rule_kind: str
+    description: str
+    tolerance: str | None = None
+    applicable_entity_types: list[str]
+    required_fields: list[str]
+    applicable_document_types: list[str]
+    required_source_ids: list[str]
+    is_active: bool
+
+
+class RuleCatalogueResponse(BaseModel):
+    """Catalogue of registered validation rules."""
+
+    total_rules: int
+    rules: list[RuleMetadataResponse]
+
+
+class ProjectValidationSummaryResponse(BaseModel):
+    """Aggregated validation summary across all documents in a project."""
+
+    project_id: str
+    project_name: str
+    total_documents: int
+    validated_documents: int
+    total_results: int
+    counts_by_status: dict[str, int]
+    counts_by_category: dict[str, int]
+    last_evaluated_at: datetime | None = None
+
+
+class ProjectReviewRequiredResponse(BaseModel):
+    """Paginated REVIEW_REQUIRED findings across all documents in a project."""
+
+    project_id: str
+    project_name: str
+    items: list[ValidationResultResponse]
+    total_records: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
+class ProjectValidationListResponse(BaseModel):
+    """Paginated validation findings across a project."""
+
+    project_id: str
+    project_name: str
+    items: list[ValidationResultResponse]
+    total_records: int
+    page: int
+    page_size: int
+    total_pages: int

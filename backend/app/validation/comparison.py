@@ -1,9 +1,30 @@
 """Conservative entity matching and unit-aware comparison helpers."""
 
 from collections import defaultdict
+from dataclasses import dataclass
+from enum import Enum
 import re
 
 from app.models.extracted_entity import ExtractedEntityRecord
+
+
+class MatchClassification(str, Enum):
+    """Cross-document / cross-section entity matching confidence levels."""
+
+    CONFIDENT_MATCH = "CONFIDENT_MATCH"
+    POSSIBLE_MATCH = "POSSIBLE_MATCH"
+    AMBIGUOUS_MATCH = "AMBIGUOUS_MATCH"
+    NO_MATCH = "NO_MATCH"
+
+
+@dataclass
+class StructureMatchGroup:
+    """Result of conservative cross-document structure matching."""
+
+    classification: MatchClassification
+    match_key: str
+    entities: list[ExtractedEntityRecord]
+    reason: str
 
 LENGTH_TO_METRES = {
     "millimetres": 0.001,
@@ -85,3 +106,140 @@ def group_structures_by_identity(
             unidentified.append(ent)
 
     return dict(grouped), unidentified
+
+
+def _extract_chainage_metres(entity: ExtractedEntityRecord) -> float | None:
+    attrs = entity.attributes or {}
+    for key in ("chainage_m", "start_chainage_m"):
+        val = attrs.get(key)
+        if val is not None:
+            num = parse_float(str(val))
+            if num is not None:
+                return num
+    return None
+
+
+def match_structures_conservatively(
+    structures: list[ExtractedEntityRecord],
+    *,
+    nearby_chainage_threshold_m: float = 100.0,
+) -> list[StructureMatchGroup]:
+    """
+    Match structures across sections/documents conservatively.
+
+    - Same (subtype, explicit_identifier) -> CONFIDENT_MATCH
+    - Same explicit_identifier across different subtypes -> AMBIGUOUS_MATCH
+    - Same subtype without matching identifiers, located within nearby_chainage_threshold_m
+      across distinct documents/pages -> POSSIBLE_MATCH (or AMBIGUOUS_MATCH if >2)
+    - Otherwise -> NO_MATCH
+    """
+    groups: list[StructureMatchGroup] = []
+    by_ident_only: dict[str, list[ExtractedEntityRecord]] = defaultdict(list)
+    unidentified: list[ExtractedEntityRecord] = []
+
+    for ent in structures:
+        ident = extract_structure_identifier(ent)
+        if ident:
+            by_ident_only[ident].append(ent)
+        else:
+            unidentified.append(ent)
+
+    for ident, ents in sorted(by_ident_only.items()):
+        subtypes = {(e.entity_subtype or "structure").lower() for e in ents}
+        if len(subtypes) > 1:
+            groups.append(
+                StructureMatchGroup(
+                    classification=MatchClassification.AMBIGUOUS_MATCH,
+                    match_key=f"ident::{ident}",
+                    entities=ents,
+                    reason=(
+                        f"Identifier '{ident}' appears under multiple structure subtypes "
+                        f"({', '.join(sorted(subtypes))})."
+                    ),
+                )
+            )
+        elif len(ents) >= 2:
+            groups.append(
+                StructureMatchGroup(
+                    classification=MatchClassification.CONFIDENT_MATCH,
+                    match_key=f"{next(iter(subtypes))}::{ident}",
+                    entities=ents,
+                    reason=f"Exact match on subtype and structure identifier '{ident}'.",
+                )
+            )
+        else:
+            groups.append(
+                StructureMatchGroup(
+                    classification=MatchClassification.NO_MATCH,
+                    match_key=f"{next(iter(subtypes))}::{ident}",
+                    entities=ents,
+                    reason=f"Single occurrence of structure '{ident}'; no counterpart to compare.",
+                )
+            )
+
+    # Check unidentified structures for nearby same-subtype candidates across pages/documents
+    by_subtype: dict[str, list[ExtractedEntityRecord]] = defaultdict(list)
+    for ent in unidentified:
+        by_subtype[(ent.entity_subtype or "structure").lower()].append(ent)
+
+    for subtype, ents in sorted(by_subtype.items()):
+        used_indices: set[int] = set()
+        for i, ent_i in enumerate(ents):
+            if i in used_indices:
+                continue
+            ch_i = _extract_chainage_metres(ent_i)
+            if ch_i is None:
+                groups.append(
+                    StructureMatchGroup(
+                        classification=MatchClassification.NO_MATCH,
+                        match_key=f"{subtype}::unidentified::{ent_i.id}",
+                        entities=[ent_i],
+                        reason="Unidentified structure without chainage cannot be matched reliably.",
+                    )
+                )
+                used_indices.add(i)
+                continue
+
+            cluster = [ent_i]
+            used_indices.add(i)
+            for j in range(i + 1, len(ents)):
+                if j in used_indices:
+                    continue
+                ch_j = _extract_chainage_metres(ents[j])
+                if ch_j is not None and abs(ch_i - ch_j) <= nearby_chainage_threshold_m:
+                    cluster.append(ents[j])
+                    used_indices.add(j)
+
+            if len(cluster) >= 2:
+                distinct_locations = {(e.document_id, e.page_number) for e in cluster}
+                if len(distinct_locations) >= 2:
+                    classification = (
+                        MatchClassification.POSSIBLE_MATCH
+                        if len(cluster) == 2
+                        else MatchClassification.AMBIGUOUS_MATCH
+                    )
+                    groups.append(
+                        StructureMatchGroup(
+                            classification=classification,
+                            match_key=f"{subtype}::ch~{int(round(ch_i))}",
+                            entities=cluster,
+                            reason=(
+                                f"{len(cluster)} unlabelled '{subtype}' entries occur within "
+                                f"{nearby_chainage_threshold_m:.0f} m of chainage {ch_i:.1f} m "
+                                "without explicit structure IDs."
+                            ),
+                        )
+                    )
+                    continue
+
+            for c in cluster:
+                groups.append(
+                    StructureMatchGroup(
+                        classification=MatchClassification.NO_MATCH,
+                        match_key=f"{subtype}::unidentified::{c.id}",
+                        entities=[c],
+                        reason="No cross-section counterpart found.",
+                    )
+                )
+
+    return groups

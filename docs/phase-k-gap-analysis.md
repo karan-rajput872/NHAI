@@ -1,0 +1,16 @@
+# Phase K — Gap Analysis
+
+| Workstream | Existing Implementation | Verified Status | Identified Gap | Proposed Change | Risk Level |
+|---|---|---|---|---|---|
+| K1 Production Config | `config.py`, `config_check.py`, `.env.example` | PARTIALLY COMPLETE | `config_check` does not surface `trust_proxy_headers` / `db_auto_init` warnings | Minor summary enrichment if needed; existing validators pass | Low |
+| K2 Database & Migrations | SQLAlchemy 2.x, Alembic `0009`, `test_database.py` | IMPLEMENTED — EXTERNAL VERIFICATION REQUIRED | Live PostgreSQL (`TEST_POSTGRES_URL`) unavailable locally | Keep `POSTGRESQL_RUNTIME_VERIFICATION_BLOCKED` explicit; no dummy migration | Low |
+| K3 Backup & Recovery | `db_backup.py` (SQLite + `pg_dump` error) | PARTIALLY COMPLETE | Missing dedicated recovery runbook (`phase-k-backup-recovery-runbook.md`) | Write complete SQLite + PostgreSQL recovery runbook | Low |
+| K4 Storage Reliability | `storage_service.py`, `storage_lifecycle_service.py` | PARTIALLY COMPLETE | Ephemeral/relative `UPLOAD_STORAGE_DIR` not surfaced in readiness/diagnostics | Report `persistent_storage_configured` and warning in `/health/ready` & `/admin/diagnostics` | Low |
+| K5 Quarantine & Journal | `storage_journal.py` | PARTIALLY COMPLETE | Missing tests for malformed/incomplete journal entries and repeated cleanup | Add malformed/incomplete journal & concurrent cleanup tests | Low |
+| K6 Auth & Rate Limiting | JWT + RBAC + `SlidingWindowRateLimiter` | VERIFIED COMPLETE | Process-local rate limiter limitation must be documented clearly | Document process-local limitation in security & readiness docs | Low |
+| K7 Health & Diagnostics | `/health`, `/health/live`, `/health/ready`, `/admin/diagnostics` | PARTIALLY COMPLETE | `/health/ready` does not distinguish ephemeral storage warning | Include `storage_mode` & `warnings` in readiness/diagnostics | Low |
+| K8 Logging & Errors | `RequestCorrelationMiddleware` | PARTIALLY COMPLETE | No global unhandled exception handler guaranteeing safe 500 JSON with `request_id` | Add global exception handler in `main.py` + test | Medium |
+| K9 OCR & AI Safety | `ocr_engine.py`, `risk_explanation_service.py` | IMPLEMENTED — EXTERNAL VERIFICATION REQUIRED | Tesseract & external AI key unavailable locally | Document honestly; verify disabled/unavailable behavior | Low |
+| K10 Frontend API & Contract | `api.ts`, `DprSessionContext.tsx`, `Topbar.tsx`, `extractionService.ts` | PARTIALLY COMPLETE | HTML `<!doctype` parsed as JSON; `401` vs offline vs invalid response conflated; `API_BASE_URL` missing `/api/v1` normalization | Fix `resolveApiBaseUrl`, safe JSON/HTML parsing, `ApiStatusState` classification, auth headers in `extractionService.ts` | Medium |
+| K11 CI & Docker | `.github/workflows/ci.yml`, `backend/Dockerfile` | PARTIALLY COMPLETE | Missing `backend/.dockerignore` and `HEALTHCHECK` in `Dockerfile` | Add `.dockerignore` and `HEALTHCHECK` to `Dockerfile` | Low |
+| K12 Test Expansion | `test_phase_k_*.py` | PARTIALLY COMPLETE | Need malformed journal, 500 safe error handler, and frontend API helper tests | Add backend tests + Node `--test` / TS unit tests for frontend API parsing & health classification | Low |

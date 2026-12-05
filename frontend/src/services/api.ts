@@ -13,13 +13,66 @@ import type {
   ValidationFinding,
 } from '../types/dpr';
 
-export const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, '') ||
-  'http://127.0.0.1:8000/api/v1';
+import {
+  ApiHttpError,
+  classifyHttpErrorKind,
+  classifyNetworkOrCorsError,
+  detectApiConfigurationError,
+  parseErrorResponse,
+  parseJsonResponse,
+  resolveApiBaseUrl,
+} from './apiUtils';
+export {
+  ApiHttpError,
+  classifyApiHealthState,
+  classifyHttpErrorKind,
+  classifyNetworkOrCorsError,
+  detectApiConfigurationError,
+  extractApiErrorDetail,
+  parseErrorResponse,
+  parseJsonResponse,
+  resolveApiBaseUrl,
+} from './apiUtils';
+export type { ApiErrorKind, ApiHealthState } from './apiUtils';
 
-interface FastAPIValidationErrorItem {
-  msg?: string;
-  loc?: Array<string | number>;
+export const API_BASE_URL = resolveApiBaseUrl(
+  import.meta.env.VITE_API_BASE_URL,
+  import.meta.env.PROD,
+);
+
+const AUTH_TOKEN_STORAGE_KEY = 'dpr_access_token';
+
+export function getAuthToken(): string | null {
+  try {
+    return window.sessionStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setAuthToken(token: string): void {
+  try {
+    window.sessionStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+  } catch {
+    // Ignore storage quota / SSR errors.
+  }
+}
+
+export function clearAuthToken(): void {
+  try {
+    window.sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+export function buildAuthHeaders(extra?: HeadersInit): Headers {
+  const headers = new Headers(extra);
+  const token = getAuthToken();
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  return headers;
 }
 
 /**
@@ -39,88 +92,92 @@ export class PendingBackendEndpointError extends Error {
   }
 }
 
-/**
- * Extract a human-readable error message from FastAPI string or 422 array `detail` payloads.
- */
-export function extractApiErrorDetail(
-  payload: unknown,
-  fallbackMessage: string,
-): string {
-  if (!payload || typeof payload !== 'object') {
-    return fallbackMessage;
-  }
-
-  const record = payload as { detail?: unknown; message?: unknown };
-  if (typeof record.detail === 'string' && record.detail.trim()) {
-    return record.detail;
-  }
-
-  if (Array.isArray(record.detail) && record.detail.length > 0) {
-    const messages = record.detail
-      .map((item) => {
-        if (typeof item === 'string') return item;
-        if (item && typeof item === 'object') {
-          const err = item as FastAPIValidationErrorItem;
-          const loc = Array.isArray(err.loc) ? err.loc.join('.') : '';
-          if (err.msg && loc) return `${loc}: ${err.msg}`;
-          if (err.msg) return err.msg;
-        }
-        return null;
-      })
-      .filter((msg): msg is string => Boolean(msg));
-
-    if (messages.length > 0) {
-      return messages.join('; ');
-    }
-  }
-
-  if (typeof record.message === 'string' && record.message.trim()) {
-    return record.message;
-  }
-
-  return fallbackMessage;
-}
-
-export async function parseErrorResponse(
-  response: Response,
-  fallbackPrefix: string,
-): Promise<string> {
-  const fallback = `${fallbackPrefix} (HTTP ${response.status})`;
-  try {
-    const contentType = response.headers.get('content-type') || '';
-    if (contentType.includes('application/json')) {
-      const body: unknown = await response.json();
-      return extractApiErrorDetail(body, fallback);
-    }
-    const text = (await response.text()).trim();
-    if (text) {
-      return `${fallback}: ${text.slice(0, 200)}`;
-    }
-  } catch {
-    // Keep fallback message when body parsing fails.
-  }
-  return fallback;
-}
-
-async function requestJson<T>(
+export async function requestJson<T>(
   path: string,
   options: RequestInit = {},
   fallbackError = 'API request failed',
   markMissingAsPending = false,
 ): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${path}`, options);
+  const configError = detectApiConfigurationError(
+    API_BASE_URL,
+    typeof window !== 'undefined' ? window.location.origin : undefined,
+  );
+  if (configError) {
+    throw new ApiHttpError(configError, 0, 'unconfigured');
+  }
+
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${cleanPath}`, {
+      ...options,
+      headers: buildAuthHeaders(options.headers),
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
+    throw await classifyNetworkOrCorsError(API_BASE_URL);
+  }
   if (!response.ok) {
+    if (response.status === 401) {
+      clearAuthToken();
+    }
     if (
       markMissingAsPending &&
       (response.status === 404 ||
         response.status === 405 ||
         response.status === 501)
     ) {
-      throw new PendingBackendEndpointError(path, response.status);
+      throw new PendingBackendEndpointError(cleanPath, response.status);
     }
-    throw new Error(await parseErrorResponse(response, fallbackError));
+    throw new ApiHttpError(
+      await parseErrorResponse(response, fallbackError),
+      response.status,
+      classifyHttpErrorKind(response.status),
+    );
   }
-  return response.json() as Promise<T>;
+  return parseJsonResponse<T>(response);
+}
+
+export async function requestBlob(
+  path: string,
+  fallbackError = 'File download failed',
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const configError = detectApiConfigurationError(
+    API_BASE_URL,
+    typeof window !== 'undefined' ? window.location.origin : undefined,
+  );
+  if (configError) {
+    throw new ApiHttpError(configError, 0, 'unconfigured');
+  }
+
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${cleanPath}`, {
+      method: 'GET',
+      headers: buildAuthHeaders(),
+      signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
+    throw await classifyNetworkOrCorsError(API_BASE_URL);
+  }
+  if (!response.ok) {
+    if (response.status === 401) {
+      clearAuthToken();
+    }
+    throw new ApiHttpError(
+      await parseErrorResponse(response, fallbackError),
+      response.status,
+      classifyHttpErrorKind(response.status),
+    );
+  }
+  return response.blob();
 }
 
 // ============================================================================

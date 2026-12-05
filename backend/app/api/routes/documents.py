@@ -15,8 +15,15 @@ from fastapi import (
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from app.core.auth import get_current_active_user, require_engineer_or_admin
+from app.core.authorization import (
+    build_accessible_document_clause,
+    require_document_access,
+    require_project_access,
+)
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
+from app.models.user import UserRecord
 from app.document_processing.ocr_engine import OcrSettings, TesseractOcrEngine
 from app.document_processing.pdf_processor import (
     FileTooLargeError,
@@ -65,11 +72,17 @@ router = APIRouter(prefix="/documents", tags=["documents"])
 async def upload_document(
     file: UploadFile = File(...),
     document_type: DocumentType = Form(DocumentType.OTHER),
+    project_id: str | None = Form(None),
+    current_user: UserRecord = Depends(require_engineer_or_admin),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> DocumentUploadResponse:
-    """Upload a DPR PDF in bounded chunks, offload extraction to threadpool, and persist to SQLite."""
+    """Upload a DPR PDF in bounded chunks, offload extraction to threadpool, and persist."""
     temp_path: Path | None = None
+    norm_project_id: str | None = None
+    if project_id is not None and project_id.strip():
+        proj = require_project_access(db, current_user, project_id, write=True)
+        norm_project_id = proj.id
     try:
         safe_name, normalized_mime, temp_path, file_size_bytes = (
             await stream_upload_to_temp_file(
@@ -96,6 +109,8 @@ async def upload_document(
             document_type=document_type,
             storage_dir=settings.resolved_upload_dir,
             ocr_settings=ocr_settings,
+            owner_user_id=current_user.id,
+            project_id=norm_project_id,
         )
     except FileTooLargeError as exc:
         raise HTTPException(
@@ -129,6 +144,7 @@ async def upload_document(
 )
 async def process_document(
     file: UploadFile = File(...),
+    _user: UserRecord = Depends(require_engineer_or_admin),
     settings: Settings = Depends(get_settings),
 ) -> DocumentProcessResponse:
     """Stage 1 backward-compatible endpoint: bounded upload + threadpool page text extraction."""
@@ -197,9 +213,11 @@ def get_documents(
         "file_size_bytes",
     ] = Query("uploaded_at"),
     sort_order: Literal["asc", "desc"] = Query("desc"),
+    current_user: UserRecord = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> DocumentListResponse:
-    """List persisted DPR documents with search, filters, and pagination."""
+    """List persisted DPR documents accessible to the authenticated user."""
+    access_clause = build_accessible_document_clause(db, current_user)
     return list_documents(
         db=db,
         page=page,
@@ -209,47 +227,30 @@ def get_documents(
         status_filter=status_filter,
         sort_by=sort_by,
         sort_order=sort_order,
+        access_clause=access_clause,
     )
 
 
 @router.get("/{document_id}", response_model=DocumentDetailResponse)
 def get_document(
     document_id: str,
+    current_user: UserRecord = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> DocumentDetailResponse:
     """Retrieve metadata and extraction summary for a single document."""
-    try:
-        return get_document_detail(db=db, document_id=document_id)
-    except InvalidIdentifierError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
-    except DocumentNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
+    doc = require_document_access(db, current_user, document_id, write=False)
+    return get_document_detail(db=db, document_id=doc.id)
 
 
 @router.get("/{document_id}/status", response_model=DocumentStatusResponse)
 def get_status(
     document_id: str,
+    current_user: UserRecord = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> DocumentStatusResponse:
     """Retrieve processing status and summary counts for a document."""
-    try:
-        return get_document_status(db=db, document_id=document_id)
-    except InvalidIdentifierError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
-    except DocumentNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
+    doc = require_document_access(db, current_user, document_id, write=False)
+    return get_document_status(db=db, document_id=doc.id)
 
 
 @router.get("/{document_id}/pages", response_model=PageListResponse)
@@ -258,33 +259,25 @@ def get_pages(
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     empty_only: bool | None = Query(None),
+    current_user: UserRecord = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> PageListResponse:
     """List page summaries for a document."""
-    try:
-        return list_document_pages(
-            db=db,
-            document_id=document_id,
-            page=page,
-            page_size=page_size,
-            empty_only=empty_only,
-        )
-    except InvalidIdentifierError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
-    except DocumentNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
+    doc = require_document_access(db, current_user, document_id, write=False)
+    return list_document_pages(
+        db=db,
+        document_id=doc.id,
+        page=page,
+        page_size=page_size,
+        empty_only=empty_only,
+    )
 
 
 @router.get("/{document_id}/pages/{page_number}", response_model=PageDetailResponse)
 def get_page_text(
     document_id: str,
     page_number: int,
+    current_user: UserRecord = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> PageDetailResponse:
     """Retrieve extracted text for a specific 1-based page number."""
@@ -293,17 +286,13 @@ def get_page_text(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Page number must be 1 or greater.",
         )
+    doc = require_document_access(db, current_user, document_id, write=False)
     try:
         return get_document_page(
             db=db,
-            document_id=document_id,
+            document_id=doc.id,
             page_number=page_number,
         )
-    except InvalidIdentifierError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
     except DocumentNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -315,39 +304,33 @@ def get_page_text(
 def get_tables(
     document_id: str,
     page_number: int | None = Query(None, ge=1),
+    current_user: UserRecord = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> TableListResponse:
     """Retrieve extracted tables for a document, optionally filtered by page."""
-    try:
-        return list_document_tables(
-            db=db,
-            document_id=document_id,
-            page_number=page_number,
-        )
-    except InvalidIdentifierError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
-    except DocumentNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
+    doc = require_document_access(db, current_user, document_id, write=False)
+    return list_document_tables(
+        db=db,
+        document_id=doc.id,
+        page_number=page_number,
+    )
 
 
 @router.delete("/{document_id}", response_model=DocumentDeleteResponse)
 def remove_document(
     document_id: str,
+    current_user: UserRecord = Depends(get_current_active_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> DocumentDeleteResponse:
     """Delete a document's stored file and cascading database records."""
+    doc = require_document_access(db, current_user, document_id, write=True)
     try:
         return delete_document(
             db=db,
-            document_id=document_id,
+            document_id=doc.id,
             storage_dir=settings.resolved_upload_dir,
+            quarantine_dir=settings.resolved_quarantine_dir,
         )
     except InvalidIdentifierError as exc:
         raise HTTPException(

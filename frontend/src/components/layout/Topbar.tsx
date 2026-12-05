@@ -1,7 +1,6 @@
-import { Menu, RefreshCw } from 'lucide-react';
+import { LogIn, LogOut, Menu, RefreshCw } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { useDprSession } from '../../context/DprSessionContext';
-import { Button } from '../ui/Button';
-import { StatusBadge } from '../ui/StatusBadge';
 import { ProjectSelector } from './ProjectSelector';
 
 interface TopbarProps {
@@ -9,67 +8,115 @@ interface TopbarProps {
 }
 
 export function Topbar({ onOpenMobileMenu }: TopbarProps) {
-  const { backendOnline, health, isCheckingHealth, recheckHealth } =
-    useDprSession();
+  const {
+    apiStatusState,
+    health,
+    isCheckingHealth,
+    recheckHealth,
+    currentUser,
+    signOut,
+  } = useDprSession();
+
+  const dotClass =
+    apiStatusState === 'healthy'
+      ? 'bg-emerald-500'
+      : apiStatusState === 'checking' ||
+          apiStatusState === 'unauthorized' ||
+          apiStatusState === 'not_ready'
+        ? 'bg-amber-500'
+        : 'bg-rose-500';
+
+  const statusLabel =
+    apiStatusState === 'healthy'
+      ? `API ${health?.version ?? 'Online'}`
+      : apiStatusState === 'checking'
+        ? 'Checking'
+        : apiStatusState === 'unconfigured'
+          ? 'Unconfigured'
+          : apiStatusState === 'unauthorized'
+            ? 'Auth Required'
+            : apiStatusState === 'not_ready'
+              ? 'Unavailable'
+              : apiStatusState === 'invalid_response'
+                ? 'Invalid API'
+                : apiStatusState === 'cors_error'
+                  ? 'CORS Blocked'
+                  : apiStatusState === 'server_error'
+                    ? 'Server Error'
+                    : 'Offline';
 
   return (
-    <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-6">
-      <div className="flex items-center gap-3">
+    <header className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-white px-4 py-2.5 sm:px-5">
+      <div className="flex min-w-0 items-center gap-2.5">
         <button
           type="button"
           onClick={onOpenMobileMenu}
           aria-label="Open navigation menu"
           className="rounded-md border border-slate-300 bg-white p-1.5 text-slate-700 hover:bg-slate-50 lg:hidden"
         >
-          <Menu className="h-5 w-5" />
+          <Menu className="h-4 w-4" />
         </button>
 
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm font-semibold tracking-tight text-slate-900 sm:text-base">
-              DPR SENTRY
-            </span>
-            <span className="hidden text-slate-300 sm:inline">|</span>
-            <span className="hidden text-xs font-medium text-slate-600 sm:inline">
-              NHAI Highway DPR Appraisal Platform
-            </span>
-          </div>
-          <p className="text-[11px] text-slate-500">
-            NHAI Innovation Hackathon 8.0
-          </p>
+        <div className="flex items-center gap-2">
+          <span className="text-sm font-semibold tracking-tight text-slate-900 lg:hidden">
+            DPR SENTRY
+          </span>
+          <span className="hidden text-xs font-medium text-slate-500 lg:inline">
+            NHAI Engineering Appraisal Workspace
+          </span>
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2.5">
+      <div className="flex flex-wrap items-center gap-2">
         <ProjectSelector />
 
-        <StatusBadge
-          showDot
-          tone={
-            backendOnline === true
-              ? 'connected'
-              : backendOnline === false
-                ? 'offline'
-                : 'warning'
-          }
-          label={
-            backendOnline === true
-              ? `API ${health?.version ?? 'Online'}`
-              : backendOnline === false
-                ? 'API Offline'
-                : 'Checking API'
-          }
-        />
-
-        <Button
-          variant="secondary"
-          size="sm"
-          loading={isCheckingHealth}
-          leftIcon={<RefreshCw className="h-3.5 w-3.5" />}
-          onClick={() => void recheckHealth()}
+        <div
+          className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-700"
+          title={`Backend API status: ${statusLabel}`}
         >
-          {isCheckingHealth ? 'Checking...' : 'Check Health'}
-        </Button>
+          <span className={`h-2 w-2 rounded-full ${dotClass}`} />
+          <span className="font-medium">{statusLabel}</span>
+          <button
+            type="button"
+            onClick={() => void recheckHealth()}
+            disabled={isCheckingHealth}
+            aria-label="Refresh backend connection status"
+            title="Refresh backend status"
+            className="ml-0.5 rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 disabled:opacity-50"
+          >
+            <RefreshCw
+              className={`h-3 w-3 ${isCheckingHealth ? 'animate-spin' : ''}`}
+            />
+          </button>
+        </div>
+
+        {currentUser ? (
+          <div className="flex items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700">
+            <span className="max-w-[120px] truncate font-medium text-slate-900">
+              {currentUser.full_name}
+            </span>
+            <span className="hidden rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 sm:inline">
+              {currentUser.role}
+            </span>
+            <button
+              type="button"
+              onClick={signOut}
+              aria-label="Sign out"
+              title="Sign out"
+              className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ) : (
+          <Link
+            to="/login"
+            className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+          >
+            <LogIn className="h-3.5 w-3.5" />
+            <span>Sign in</span>
+          </Link>
+        )}
       </div>
     </header>
   );

@@ -78,11 +78,16 @@ def init_db(target_engine: Engine | None = None) -> None:
     """Create all database tables and apply safe additive schema migrations if needed."""
     import app.models.document  # noqa: F401
     import app.models.extracted_entity  # noqa: F401
+    import app.models.finding_review  # noqa: F401
     import app.models.observation  # noqa: F401
     import app.models.page  # noqa: F401
     import app.models.project  # noqa: F401
+    import app.models.project_membership  # noqa: F401
+    import app.models.risk_intelligence  # noqa: F401
     import app.models.standard_source  # noqa: F401
+    import app.models.storage_audit  # noqa: F401
     import app.models.table  # noqa: F401
+    import app.models.user  # noqa: F401
     import app.models.validation_result  # noqa: F401
 
     active_engine = target_engine or engine
@@ -91,6 +96,23 @@ def init_db(target_engine: Engine | None = None) -> None:
     # Safe, non-destructive additive migration for existing SQLite/SQL databases
     # created before documents.project_id existed.
     inspector = inspect(active_engine)
+    if inspector.has_table("projects"):
+        proj_cols = {col["name"] for col in inspector.get_columns("projects")}
+        if "owner_user_id" not in proj_cols:
+            with active_engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "ALTER TABLE projects ADD COLUMN owner_user_id VARCHAR(36) "
+                        "REFERENCES users(id) ON DELETE SET NULL"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_projects_owner_user_id "
+                        "ON projects (owner_user_id)"
+                    )
+                )
+
     if inspector.has_table("documents"):
         columns = {col["name"] for col in inspector.get_columns("documents")}
         if "project_id" not in columns:
@@ -105,6 +127,20 @@ def init_db(target_engine: Engine | None = None) -> None:
                     text(
                         "CREATE INDEX IF NOT EXISTS ix_documents_project_id "
                         "ON documents (project_id)"
+                    )
+                )
+        if "owner_user_id" not in columns:
+            with active_engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "ALTER TABLE documents ADD COLUMN owner_user_id VARCHAR(36) "
+                        "REFERENCES users(id) ON DELETE SET NULL"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_documents_owner_user_id "
+                        "ON documents (owner_user_id)"
                     )
                 )
 
@@ -132,6 +168,32 @@ def init_db(target_engine: Engine | None = None) -> None:
                 conn.execute(
                     text("ALTER TABLE document_pages ADD COLUMN layout_metadata JSON")
                 )
+
+    if active_engine.dialect.name == "sqlite" and inspector.has_table("finding_review_actions"):
+        with active_engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    CREATE TRIGGER IF NOT EXISTS trg_finding_review_actions_no_update
+                    BEFORE UPDATE ON finding_review_actions
+                    BEGIN
+                        SELECT RAISE(ABORT, 'finding_review_actions is append-only and cannot be updated.');
+                    END;
+                    """
+                )
+            )
+            conn.execute(
+                text(
+                    """
+                    CREATE TRIGGER IF NOT EXISTS trg_finding_review_actions_no_delete
+                    BEFORE DELETE ON finding_review_actions
+                    WHEN EXISTS (SELECT 1 FROM finding_reviews WHERE id = OLD.review_id)
+                    BEGIN
+                        SELECT RAISE(ABORT, 'finding_review_actions is append-only and cannot be deleted directly.');
+                    END;
+                    """
+                )
+            )
 
 
 def bootstrap_fresh_dev_db_if_empty(target_engine: Engine | None = None) -> str:

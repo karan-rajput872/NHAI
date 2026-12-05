@@ -44,5 +44,8 @@ jobs:
       - name: TypeScript typecheck
         run: npm run typecheck
 
+      - name: Run API utility unit tests
+        run: node --experimental-strip-types --test tests/apiUtils.test.mjs
+
       - name: Build production bundle
         run: npm run build

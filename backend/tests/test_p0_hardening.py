@@ -10,6 +10,7 @@ import app.api.routes.documents as documents_route
 from app.core.config import BACKEND_ROOT, ENV_FILE_PATH, Settings, get_settings
 from app.core.database import create_db_engine, get_db, init_db
 from app.main import create_app
+from tests.auth_helpers import install_test_admin_auth
 
 
 def _build_pdf(text_content: str, encrypt_password: str | None = None) -> bytes:
@@ -53,6 +54,7 @@ def _make_test_client(tmp_path: Path, max_mb: int = 1):
         )
 
     app = create_app()
+    install_test_admin_auth(app)
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_settings] = override_get_settings
     client = TestClient(app)

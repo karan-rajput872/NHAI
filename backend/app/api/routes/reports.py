@@ -4,7 +4,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from app.core.auth import get_current_active_user
+from app.core.authorization import require_document_access
 from app.core.database import get_db
+from app.models.user import UserRecord
 from app.reports.report_service import (
     RendererUnavailableError,
     ReportGenerationError,
@@ -69,11 +72,13 @@ async def download_pdf_report(
     severity: SeverityLevel | None = Query(None),
     observation_status: ObservationStatus | None = Query(None),
     observation_category: str | None = Query(None, max_length=48),
+    current_user: UserRecord = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> Response:
     """Download a formatted PDF engineering review report."""
+    doc = require_document_access(db, current_user, document_id, write=False)
     return await _serve_report(
-        document_id=document_id,
+        document_id=doc.id,
         report_format="pdf",
         severity=severity,
         observation_status=observation_status,
@@ -88,11 +93,13 @@ async def download_docx_report(
     severity: SeverityLevel | None = Query(None),
     observation_status: ObservationStatus | None = Query(None),
     observation_category: str | None = Query(None, max_length=48),
+    current_user: UserRecord = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> Response:
     """Download an editable Word (.docx) engineering review report."""
+    doc = require_document_access(db, current_user, document_id, write=False)
     return await _serve_report(
-        document_id=document_id,
+        document_id=doc.id,
         report_format="docx",
         severity=severity,
         observation_status=observation_status,
@@ -107,11 +114,13 @@ async def download_excel_report(
     severity: SeverityLevel | None = Query(None),
     observation_status: ObservationStatus | None = Query(None),
     observation_category: str | None = Query(None, max_length=48),
+    current_user: UserRecord = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> Response:
     """Download a 4-sheet Excel (.xlsx) observation and evidence register."""
+    doc = require_document_access(db, current_user, document_id, write=False)
     return await _serve_report(
-        document_id=document_id,
+        document_id=doc.id,
         report_format="excel",
         severity=severity,
         observation_status=observation_status,

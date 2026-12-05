@@ -1,4 +1,4 @@
-"""Health-check endpoint with live database connectivity verification."""
+"""Liveness, readiness, dependency health, and admin operational diagnostics routes."""
 
 from datetime import datetime, timezone
 import logging
@@ -7,9 +7,15 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.core.auth import require_admin
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
+from app.core.migrations import HEAD_REVISION
+from app.document_processing.ocr_engine import OcrSettings, TesseractOcrEngine
+from app.models.storage_audit import StorageQuarantineItemRecord
+from app.models.user import UserRecord
 from app.schemas.document import HealthResponse
+from app.services.risk_explanation_service import get_explanation_provider
 
 router = APIRouter(tags=["health"])
 logger = logging.getLogger(__name__)
@@ -51,3 +57,159 @@ def health_check(
         environment=settings.app_env,
         timestamp=timestamp,
     )
+
+
+@router.get("/health/live", status_code=status.HTTP_200_OK)
+def liveness_probe(settings: Settings = Depends(get_settings)) -> dict:
+    """Process-level liveness probe (does not query external dependencies)."""
+    return {
+        "status": "alive",
+        "service": settings.app_name,
+        "version": settings.app_version,
+        "environment": settings.app_env,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@router.get("/health/ready", status_code=status.HTTP_200_OK)
+def readiness_probe(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> JSONResponse:
+    """Readiness probe verifying required DB/storage dependencies without leaking secrets."""
+    timestamp = datetime.now(timezone.utc).isoformat()
+    db_ok = False
+    try:
+        db.execute(text("SELECT 1"))
+        db_ok = True
+    except Exception:
+        logger.warning("Readiness probe database check failed.")
+
+    storage_ok = False
+    try:
+        storage_ok = settings.resolved_upload_dir.exists() and settings.resolved_quarantine_dir.exists()
+    except Exception:
+        storage_ok = False
+
+    ocr_status = TesseractOcrEngine(
+        OcrSettings(
+            enabled=settings.ocr_enabled,
+            tesseract_cmd=settings.tesseract_cmd,
+            languages=settings.ocr_languages,
+        )
+    ).check_availability()
+    ai_configured = bool(settings.ai_provider_enabled and settings.ai_api_key.strip()) or (
+        get_explanation_provider() is not None
+    )
+
+    warnings: list[str] = []
+    if settings.is_production and settings.uses_relative_upload_dir:
+        warnings.append("Permanent upload storage uses a relative path; configure a persistent volume.")
+    if settings.is_production and settings.uses_local_sqlite:
+        warnings.append("Production is using local SQLite; configure external PostgreSQL for durability.")
+
+    ready = db_ok and storage_ok
+    payload = {
+        "status": "ready" if ready else "not_ready",
+        "service": settings.app_name,
+        "version": settings.app_version,
+        "environment": settings.app_env,
+        "timestamp": timestamp,
+        "dependencies": {
+            "database": "connected" if db_ok else "unavailable",
+            "storage": "available" if storage_ok else "unavailable",
+            "persistent_storage_configured": not settings.uses_relative_upload_dir,
+        },
+        "optional_capabilities": {
+            "ocr": "available" if ocr_status.available else "unavailable",
+            "ai_provider": "configured" if ai_configured else "deterministic_fallback",
+        },
+        "warnings": warnings,
+    }
+    return JSONResponse(
+        status_code=status.HTTP_200_OK if ready else status.HTTP_503_SERVICE_UNAVAILABLE,
+        content=payload,
+    )
+
+
+@router.get("/admin/diagnostics", status_code=status.HTTP_200_OK)
+def admin_diagnostics(
+    _admin: UserRecord = Depends(require_admin),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """Secret-free administrative operational diagnostics."""
+    db_connected = False
+    current_revision: str | None = None
+    try:
+        db.execute(text("SELECT 1"))
+        db_connected = True
+        row = db.execute(text("SELECT version_num FROM alembic_version LIMIT 1")).fetchone()
+        if row:
+            current_revision = str(row[0])
+    except Exception:
+        pass
+
+    quarantine_count = 0
+    try:
+        quarantine_count = int(
+            db.query(StorageQuarantineItemRecord)
+            .filter(StorageQuarantineItemRecord.state == "QUARANTINED")
+            .count()
+        )
+    except Exception:
+        quarantine_count = 0
+
+    ocr_status = TesseractOcrEngine(
+        OcrSettings(
+            enabled=settings.ocr_enabled,
+            tesseract_cmd=settings.tesseract_cmd,
+            languages=settings.ocr_languages,
+        )
+    ).check_availability()
+    ai_hook = get_explanation_provider() is not None
+    ai_configured = bool(settings.ai_provider_enabled and settings.ai_api_key.strip()) or ai_hook
+
+    diag_warnings: list[str] = []
+    if settings.uses_relative_upload_dir:
+        diag_warnings.append("UPLOAD_STORAGE_DIR is relative; mount a persistent disk for permanent document storage.")
+    if settings.is_production and settings.uses_local_sqlite:
+        diag_warnings.append("SQLite active in production; external PostgreSQL is recommended.")
+
+    return {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "application": {
+            "name": settings.app_name,
+            "version": settings.app_version,
+            "environment": settings.app_env,
+        },
+        "database": {
+            "dialect": "sqlite" if settings.uses_local_sqlite else "postgresql",
+            "connected": db_connected,
+            "current_migration_revision": current_revision,
+            "expected_head_revision": HEAD_REVISION,
+            "migration_current": current_revision == HEAD_REVISION,
+            "postgresql_runtime_status": (
+                "blocked_by_external_prerequisite" if settings.uses_local_sqlite else "configured"
+            ),
+        },
+        "storage": {
+            "upload_dir_available": settings.resolved_upload_dir.exists(),
+            "quarantine_dir_available": settings.resolved_quarantine_dir.exists(),
+            "persistent_storage_configured": not settings.uses_relative_upload_dir,
+            "cleanup_enabled": settings.storage_cleanup_enabled,
+            "active_quarantined_items": quarantine_count,
+        },
+        "integrations": {
+            "ocr": {
+                "configured": settings.ocr_enabled,
+                "available": ocr_status.available,
+                "status": "available" if ocr_status.available else "unavailable",
+            },
+            "ai_provider": {
+                "configured": ai_configured,
+                "mode": "external_provider" if ai_configured else "deterministic_fallback",
+            },
+        },
+        "warnings": diag_warnings,
+    }

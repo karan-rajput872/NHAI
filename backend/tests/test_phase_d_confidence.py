@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import Settings, get_settings
 from app.core.database import create_db_engine, get_db, init_db
 from app.main import create_app
+from tests.auth_helpers import install_test_admin_auth
 from app.models.document import DocumentRecord
 from app.models.extracted_entity import ExtractedEntityRecord
 from app.validation.base import ValidationContext
@@ -78,6 +79,7 @@ def _create_isolated_client(tmp_path: Path):
         )
 
     app = create_app()
+    install_test_admin_auth(app)
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_settings] = override_get_settings
     return TestClient(app), engine, SessionFactory

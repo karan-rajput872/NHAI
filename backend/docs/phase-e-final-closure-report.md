@@ -37,12 +37,12 @@
 ---
 
 ## 5. Test Results
-- **Complete Backend Regression Suite (`cd backend; .\.venv\Scripts\python.exe -m pytest -v`):**
+- **Complete Backend Regression Suite (`cd backend; .\.venv\Scripts\python.exe -m pytest -v -rs`):**
   - **Passed:** `95`
   - **Failed:** `0`
   - **Skipped:** `2`
-  - **Warnings:** `2` (baseline `fitz` deprecation warning and `fastapi.testclient` `httpx` deprecation warning)
-  - **Runtime:** `66.98s`
+  - **Warnings:** `1` (`StarletteDeprecationWarning: Using httpx with starlette.testclient is deprecated; install httpx2 instead.` from `fastapi/testclient.py:1` with `fastapi 0.165.0`, `starlette 1.10.0`, `httpx 0.29.0` — external dependency warning, harmless)
+  - **Runtime:** `2481.09s` (with background idle pause; targeted Phase E suite ran in `32.88s`)
 - **Skipped Tests (Separated):**
   - **PostgreSQL (`tests/test_phase_e_postgres_integration.py::test_postgresql_migrations_crud_integrity_transactions_and_phase_a_d`):** Skipped — `TEST_POSTGRES_URL is not configured; real PostgreSQL instance is unavailable.`
   - **Tesseract OCR (`tests/test_ocr.py::test_real_tesseract_ocr_scanned_rotated_table_and_stage3`):** Skipped — external `tesseract.exe` binary unavailable on host (separate from Phase E database closure).
@@ -56,6 +56,11 @@
    - **Fix:** Wrapped SQLite `run_migrations()` + `PRAGMA foreign_key_check` in `try ... finally:` so `PRAGMA foreign_keys=ON` and `connection.commit()` always execute even when a migration fails, while re-raising the exception so Alembic does not advance `alembic_version`.
    - **Regression Test:** `test_sqlite_migration_failure_propagates_and_does_not_advance_revision` (verifies `OperationalError` propagates, `alembic_version` remains at `0003`, and `PRAGMA foreign_keys == 1`).
 
+2. **Deprecated `import fitz` Warning in Project Test Code (`backend/tests/test_api.py`):**
+   - **Root Cause:** `backend/tests/test_api.py` imported `fitz` instead of `pymupdf`, emitting `FutureWarning: The fitz API is deprecated`.
+   - **Files Changed:** `backend/tests/test_api.py`.
+   - **Fix:** Replaced `import fitz` / `fitz.open()` with `import pymupdf` / `pymupdf.open()`, reducing total suite warnings from `2` to `1` (the remaining `StarletteDeprecationWarning` is inside external `fastapi/testclient.py`).
+
 ---
 
 ## 7. Remaining Limitations
@@ -68,7 +73,8 @@
 ## 8. Changed Files (This Closure Task)
 - `backend/alembic/env.py` — Wrapped SQLite migration `PRAGMA foreign_keys` handling in `try ... finally:`.
 - `backend/tests/test_phase_e_migrations.py` — Added `test_sqlite_migration_failure_propagates_and_does_not_advance_revision`.
-- `backend/docs/phase-e-final-closure-report.md` — Created this final closure report.
+- `backend/tests/test_api.py` — Replaced deprecated `import fitz` with `import pymupdf`.
+- `backend/docs/phase-e-final-closure-report.md` — Updated final closure report.
 
 ---
 
