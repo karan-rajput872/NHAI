@@ -8,10 +8,9 @@ import {
   FileText,
   FileUp,
   Info,
-  LogIn,
   Trash2,
 } from 'lucide-react';
-import { Link, useLocation, useParams } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import { DocumentCategoryBadge } from '../components/documents/DocumentCategoryBadge';
 import { DocumentDetailsPanel } from '../components/documents/DocumentDetailsPanel';
 import { DocumentStatusBadge } from '../components/documents/DocumentStatusBadge';
@@ -43,7 +42,6 @@ import type { DprVolumeType } from '../types/dpr';
 
 export function DocumentUploadPage() {
   const { id } = useParams<{ id?: string }>();
-  const location = useLocation();
   const projectId = id || 'default';
 
   const {
@@ -308,28 +306,20 @@ export function DocumentUploadPage() {
           <div className="flex items-start gap-2">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
             <div>
-              <p className="font-semibold">Authentication required for DPR uploads</p>
+              <p className="font-semibold">Guest workspace session required for DPR uploads</p>
               <p className="mt-0.5 text-amber-900">
                 {authError ||
-                  'Sign in with your engineering account or initialize an isolated guest workspace to upload and process PDFs.'}
+                  'Initialize your isolated guest workspace to upload and process PDFs.'}
               </p>
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <Link
-              to="/login"
-              state={{ from: location.pathname }}
-              className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
-            >
-              <LogIn className="h-3.5 w-3.5" />
-              Sign in
-            </Link>
             <Button
               variant="secondary"
               size="sm"
               onClick={() => void startGuestSession()}
             >
-              Start Guest Workspace
+              Retry Guest Workspace
             </Button>
           </div>
         </div>
@@ -338,8 +328,8 @@ export function DocumentUploadPage() {
       {showPersistenceInfo && (
         <div className="rounded-md border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-600">
           {isTempSession
-            ? 'Files uploaded in Temporary session are processed via POST /api/v1/documents/process and kept in browser memory until reload. Sign in and select a DPR project for persisted database storage.'
-            : `Documents uploaded inside Project ${projectId} are stored against your authenticated backend project workspace.`}
+            ? 'Files uploaded in quick guest mode are processed via POST /api/v1/documents/process. Select or create a DPR project for persisted database storage.'
+            : `Documents uploaded inside Project ${projectId} are stored against your guest project workspace.`}
         </div>
       )}
 

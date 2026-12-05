@@ -10,7 +10,6 @@ import {
   GitCompare,
   Info,
   LayoutDashboard,
-  LogIn,
   ShieldAlert,
   ShieldCheck,
   X,
@@ -41,7 +40,7 @@ export function Sidebar({
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
-  const { activeProjectId, isAuthenticated } = useDprSession();
+  const { activeProjectId } = useDprSession();
   const projectBase = `/projects/${activeProjectId}`;
 
   const navGroups: NavGroup[] = [
@@ -125,15 +124,6 @@ export function Sidebar({
           label: 'Admin Diagnostics',
           icon: Activity,
         },
-        ...(!isAuthenticated
-          ? [
-              {
-                to: '/login',
-                label: 'Sign In',
-                icon: LogIn,
-              },
-            ]
-          : []),
       ],
     },
   ];
@@ -170,7 +160,7 @@ export function Sidebar({
           </span>
           {activeProjectId === 'default' && (
             <span
-              title="Temporary session keeps processed PDFs in browser memory only. Sign in and select a project for persisted backend storage."
+              title="Guest workspace keeps quick-processed PDFs in browser memory only. Select or create a project for persisted backend storage."
               className="text-slate-400 hover:text-slate-200"
             >
               <Info className="h-3 w-3" />

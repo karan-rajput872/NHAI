@@ -37,7 +37,7 @@ function statusTone(status: ProjectStatus) {
 }
 
 export function ProjectsPage() {
-  const { backendOnline, currentUser, isAuthLoading } = useDprSession();
+  const { backendOnline, currentUser, isAuthLoading, authError, retryGuestSession } = useDprSession();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ProjectStatus>('all');
   const [sortBy, setSortBy] = useState<SortOption>('created_desc');
@@ -251,19 +251,20 @@ export function ProjectsPage() {
             'GET /api/v1/projects/{project_id}',
           ]}
         />
-      ) : isAuthLoading || (!currentUser && backendOnline === true) ? (
-        <LoadingState label="Initializing authenticated workspace..." />
+      ) : isAuthLoading || (!currentUser && backendOnline === true && !authError) ? (
+        <LoadingState label="Initializing guest workspace..." />
       ) : !currentUser ? (
         <EmptyState
           icon={<FolderKanban className="h-5 w-5" />}
-          title="Sign in required to load DPR projects"
-          description="Sign in with your NHAI engineering account to view and manage your DPR projects."
+          title="Guest workspace unavailable"
+          description={
+            authError ||
+            'Unable to initialize your isolated guest workspace to load persisted DPR projects.'
+          }
           action={
-            <Link to="/login" state={{ from: '/projects' }}>
-              <Button variant="primary" size="sm">
-                Sign in
-              </Button>
-            </Link>
+            <Button variant="primary" size="sm" onClick={retryGuestSession}>
+              Retry Workspace
+            </Button>
           }
         />
       ) : projectsQuery.isLoading ? (

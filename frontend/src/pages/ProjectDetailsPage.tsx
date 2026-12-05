@@ -106,7 +106,7 @@ export function ProjectDetailsPage() {
         }
         description={
           isSessionWorkspace
-            ? 'In-memory session workspace for PDF extraction. Sign in and select a project for persisted storage.'
+            ? 'In-memory session workspace for PDF extraction. Select or create a project for persisted storage.'
             : 'Project overview, corridor metadata, appraisal status, document summary, and module navigation.'
         }
         badgeLabel={
@@ -325,7 +325,7 @@ export function ProjectDetailsPage() {
       {isSessionWorkspace && (
         <EmptyState
           title="Temporary session"
-          description="Uploaded PDFs in this workspace remain in browser session memory until reload. Sign in and select a DPR project for persisted storage."
+          description="Uploaded PDFs in this workspace remain in browser session memory until reload. Select or create a DPR project for persisted storage."
           action={
             <Link
               to="/projects/default/documents"
