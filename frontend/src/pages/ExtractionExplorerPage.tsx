@@ -7,6 +7,7 @@ import {
   FileText,
   FileUp,
   Layers,
+  Play,
   RefreshCw,
 } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
@@ -29,6 +30,7 @@ import { PendingBackendEndpointError } from '../services/api';
 import {
   EXTRACTION_API_AVAILABLE,
   getProjectExtraction,
+  runProjectExtraction,
 } from '../services/extractionService';
 import {
   ENGINEERING_DOMAIN_MAP,
@@ -42,7 +44,9 @@ type SortOption = 'name_asc' | 'name_desc' | 'page_asc' | 'page_desc';
 export function ExtractionExplorerPage() {
   const { id } = useParams<{ id?: string }>();
   const projectId = id || 'default';
-  const { backendOnline, managedDocs } = useDprSession();
+  const { backendOnline, currentUser, managedDocs } = useDprSession();
+  const [isExtracting, setIsExtracting] = useState(false);
+  const [extractError, setExtractError] = useState<string | null>(null);
 
   const [selectedDomain, setSelectedDomain] = useState<
     'all' | EngineeringDomain
@@ -57,11 +61,31 @@ export function ExtractionExplorerPage() {
     useState<ExtractedParameter | null>(null);
 
   const extractionQuery = useQuery({
-    queryKey: ['project-extraction', projectId],
+    queryKey: ['project-extraction', projectId, currentUser?.id ?? 'anon'],
     queryFn: ({ signal }) => getProjectExtraction(projectId, signal),
     retry: false,
-    enabled: EXTRACTION_API_AVAILABLE && backendOnline !== false,
+    enabled:
+      EXTRACTION_API_AVAILABLE &&
+      Boolean(currentUser) &&
+      projectId !== 'default' &&
+      backendOnline === true,
   });
+
+  const handleRunExtraction = async () => {
+    if (projectId === 'default' || !currentUser) return;
+    setIsExtracting(true);
+    setExtractError(null);
+    try {
+      await runProjectExtraction(projectId);
+      await extractionQuery.refetch();
+    } catch (err) {
+      setExtractError(
+        err instanceof Error ? err.message : 'Structured extraction failed.',
+      );
+    } finally {
+      setIsExtracting(false);
+    }
+  };
 
   const sessionCompletedDocs = useMemo(
     () =>
@@ -195,7 +219,7 @@ export function ExtractionExplorerPage() {
 
   const currentProjectLabel =
     projectId === 'default'
-      ? 'Temporary Session Workspace (In-Memory)'
+      ? 'Guest Workspace'
       : `Project ${projectId}`;
 
   return (
@@ -207,23 +231,39 @@ export function ExtractionExplorerPage() {
         badgeLabel={statusBadge.label}
         badgeTone={statusBadge.tone}
         actions={
-          <Button
-            variant="secondary"
-            size="sm"
-            loading={extractionQuery.isFetching}
-            disabled={!EXTRACTION_API_AVAILABLE}
-            title={
-              EXTRACTION_API_AVAILABLE
-                ? 'Refresh extracted engineering parameters'
-                : 'Extraction API not yet implemented on backend'
-            }
-            leftIcon={<RefreshCw className="h-3.5 w-3.5" />}
-            onClick={() => void extractionQuery.refetch()}
-          >
-            Refresh
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={extractionQuery.isFetching}
+              disabled={projectId === 'default' || !currentUser}
+              title="Refresh extracted engineering parameters"
+              leftIcon={<RefreshCw className="h-3.5 w-3.5" />}
+              onClick={() => void extractionQuery.refetch()}
+            >
+              Refresh
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              loading={isExtracting}
+              disabled={projectId === 'default' || !currentUser}
+              leftIcon={<Play className="h-3.5 w-3.5" />}
+              onClick={() => void handleRunExtraction()}
+            >
+              {isExtracting ? 'Extracting...' : 'Run Extraction'}
+            </Button>
+          </div>
         }
       />
+
+      {extractError && (
+        <ErrorState
+          title="Structured extraction error"
+          message={extractError}
+          onRetry={() => void handleRunExtraction()}
+        />
+      )}
 
       {/* Summary Strip (real values only) */}
       <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -232,7 +272,7 @@ export function ExtractionExplorerPage() {
           icon={<Layers className="h-4 w-4" />}
           value={
             projectId === 'default'
-              ? 'Temporary Session'
+              ? 'Guest'
               : projectId
           }
           hint={currentProjectLabel}

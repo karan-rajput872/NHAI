@@ -103,7 +103,16 @@ def test_guest_workspace_full_workflow_isolation_and_admin_boundaries(tmp_path: 
         assert up_res.status_code == 201
         doc_id = up_res.json()["id"]
 
-        # 5. Guest A runs validation, risk assessment, executive summary & exports
+        # 5. Guest A runs project extraction, validation, risk assessment, executive summary & exports
+        ext_post = client.post(f"/api/v1/projects/{project_id}/extract", headers=headers_a)
+        assert ext_post.status_code == 200
+        assert ext_post.json()["total_documents"] == 1
+        assert ext_post.json()["total_entities"] >= 1
+
+        ext_get = client.get(f"/api/v1/projects/{project_id}/extraction", headers=headers_a)
+        assert ext_get.status_code == 200
+        assert ext_get.json()["total_entities"] == ext_post.json()["total_entities"]
+
         val_res = client.post(f"/api/v1/projects/{project_id}/validate", headers=headers_a, json={})
         assert val_res.status_code == 200
 
@@ -145,6 +154,7 @@ def test_guest_workspace_full_workflow_isolation_and_admin_boundaries(tmp_path: 
         assert list_b.json()["items"] == []
 
         assert client.get(f"/api/v1/projects/{project_id}", headers=headers_b).status_code == 403
+        assert client.get(f"/api/v1/projects/{project_id}/extraction", headers=headers_b).status_code == 403
         assert client.get(f"/api/v1/projects/{project_id}/documents", headers=headers_b).status_code == 403
         assert client.get(f"/api/v1/documents/{doc_id}", headers=headers_b).status_code == 403
         assert client.get(f"/api/v1/projects/{project_id}/reviews", headers=headers_b).status_code == 403

@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
-import { AlertTriangle, Download, RefreshCw, ShieldAlert } from 'lucide-react';
+import { Link, useParams } from 'react-router-dom';
+import { AlertTriangle, Download, FolderPlus, RefreshCw, ShieldAlert } from 'lucide-react';
 import { PageHeader } from '../components/PageHeader';
 import { Button } from '../components/ui/Button';
 import { EmptyState } from '../components/ui/EmptyState';
 import { ErrorState } from '../components/ui/ErrorState';
 import { LoadingState } from '../components/ui/LoadingState';
 import { StatCard } from '../components/ui/StatCard';
+import { useDprSession } from '../context/DprSessionContext';
 import { ApiHttpError } from '../services/api';
 import {
   assessProjectRisks,
@@ -30,6 +31,7 @@ import {
 
 export function RiskIntelligencePage() {
   const { id: projectId = 'default' } = useParams<{ id: string }>();
+  const { currentUser, isAuthLoading, authError, retryGuestSession } = useDprSession();
   const [loading, setLoading] = useState(true);
   const [mutating, setMutating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -44,6 +46,10 @@ export function RiskIntelligencePage() {
   const [trends, setTrends] = useState<RiskTrendsResponse | null>(null);
 
   const loadAll = useCallback(async (signal?: AbortSignal) => {
+    if (projectId === 'default' || !currentUser) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     setPermissionDenied(false);
@@ -85,7 +91,7 @@ export function RiskIntelligencePage() {
     const controller = new AbortController();
     void loadAll(controller.signal);
     return () => controller.abort();
-  }, [loadAll]);
+  }, [loadAll, projectId, currentUser]);
 
   async function handleAssessAndCorrelate() {
     if (!window.confirm('Re-assess project validation findings and recompute cross-document correlations?')) {
@@ -140,7 +146,34 @@ export function RiskIntelligencePage() {
     }
   }
 
-  if (loading) {
+  if (projectId === 'default') {
+    return (
+      <EmptyState
+        icon={<ShieldAlert className="h-5 w-5" />}
+        title="No DPR project selected"
+        description="Select or create a DPR project in your guest workspace to inspect risk intelligence, analytics, and executive reports."
+        action={
+          <Link to="/projects/new">
+            <Button variant="primary" size="sm" leftIcon={<FolderPlus className="h-3.5 w-3.5" />}>
+              Create DPR Project
+            </Button>
+          </Link>
+        }
+      />
+    );
+  }
+
+  if (authError) {
+    return (
+      <ErrorState
+        title="Guest workspace unavailable"
+        message={authError}
+        onRetry={retryGuestSession}
+      />
+    );
+  }
+
+  if (isAuthLoading || !currentUser || loading) {
     return <LoadingState label="Loading Phase J engineering risk intelligence..." />;
   }
 

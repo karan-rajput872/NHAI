@@ -56,6 +56,8 @@ export function OverviewPage() {
     isCheckingHealth,
     currentUser,
     isAuthLoading,
+    authError,
+    retryGuestSession,
     activeProjectId,
     processedDocs,
   } = useDprSession();
@@ -180,7 +182,13 @@ export function OverviewPage() {
           label="DPR Projects"
           icon={<FolderKanban className="h-3.5 w-3.5 text-slate-500" />}
           value={hasLiveProjects ? projects.length : '—'}
-          hint={currentUser ? 'Persisted workspaces' : 'Initializing workspace...'}
+          hint={
+            currentUser
+              ? 'Persisted workspaces'
+              : authError
+                ? 'Workspace unavailable'
+                : 'Initializing workspace...'
+          }
         />
         <StatCard
           label="Documents"
@@ -235,6 +243,22 @@ export function OverviewPage() {
                   onClick={() => void recheckHealth()}
                 >
                   Retry Connection
+                </Button>
+              }
+            />
+          ) : authError ? (
+            <EmptyState
+              icon={<FolderKanban className="h-5 w-5" />}
+              title="Guest workspace unavailable"
+              description={authError}
+              action={
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  leftIcon={<RefreshCw className="h-3.5 w-3.5" />}
+                  onClick={retryGuestSession}
+                >
+                  Retry Workspace
                 </Button>
               }
             />

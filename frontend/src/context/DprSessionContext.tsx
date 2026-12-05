@@ -54,6 +54,8 @@ interface DprSessionContextValue {
   recheckHealth: () => Promise<void>;
   currentUser: AuthUser | null;
   isAuthLoading: boolean;
+  authError: string | null;
+  retryGuestSession: () => void;
   refreshCurrentUser: () => Promise<void>;
   signOut: () => void;
   activeProjectId: string;
@@ -93,6 +95,7 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
   const [isAuthLoading, setIsAuthLoading] = useState<boolean>(() =>
     Boolean(getAuthToken()),
   );
+  const [authError, setAuthError] = useState<string | null>(null);
   const [processedDocs, setProcessedDocs] = useState<DocumentProcessResponse[]>(
     [],
   );
@@ -164,6 +167,35 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
     void refreshCurrentUser();
   }, [refreshCurrentUser]);
 
+  const initializeGuestSession = useCallback(() => {
+    guestInitRef.current = true;
+    setAuthError(null);
+    setIsAuthLoading(true);
+    void createGuestSession()
+      .then((res) => {
+        setCurrentUser(res.user);
+        setAuthError(null);
+      })
+      .catch((err) => {
+        setCurrentUser(null);
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to initialize guest workspace.',
+        );
+      })
+      .finally(() => {
+        setIsAuthLoading(false);
+      });
+  }, []);
+
+  const retryGuestSession = useCallback(() => {
+    if (isAuthLoading) return;
+    clearAuthSession();
+    guestInitRef.current = false;
+    initializeGuestSession();
+  }, [initializeGuestSession, isAuthLoading]);
+
   useEffect(() => {
     if (
       backendOnline !== true ||
@@ -175,19 +207,8 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    guestInitRef.current = true;
-    setIsAuthLoading(true);
-    void createGuestSession()
-      .then((res) => {
-        setCurrentUser(res.user);
-      })
-      .catch(() => {
-        setCurrentUser(null);
-      })
-      .finally(() => {
-        setIsAuthLoading(false);
-      });
-  }, [backendOnline, isAuthLoading, currentUser]);
+    initializeGuestSession();
+  }, [backendOnline, isAuthLoading, currentUser, initializeGuestSession]);
 
   const dismissNotification = useCallback((id: string) => {
     setNotifications((prev) => prev.filter((item) => item.id !== id));
@@ -442,6 +463,8 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
         recheckHealth,
         currentUser,
         isAuthLoading,
+        authError,
+        retryGuestSession,
         refreshCurrentUser,
         signOut,
         activeProjectId,

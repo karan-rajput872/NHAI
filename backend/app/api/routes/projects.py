@@ -13,7 +13,9 @@ from app.core.authorization import (
 )
 from app.core.database import get_db
 from app.models.document import DocumentRecord
+from app.models.extracted_entity import ExtractedEntityRecord
 from app.models.user import UserRecord
+from app.schemas.extraction import ProjectExtractedEntityItem, ProjectExtractionResponse
 from app.schemas.project import (
     OwnershipTransferRequest,
     ProjectCreate,
@@ -43,6 +45,7 @@ from app.services.document_service import (
     InvalidIdentifierError,
     validate_uuid,
 )
+from app.services.extraction_service import run_document_extraction
 from app.services.project_service import (
     ProjectAssociationError,
     ProjectConflictError,
@@ -393,3 +396,102 @@ def list_project_review_required_endpoint(
         page=page,
         page_size=page_size,
     )
+
+
+def _build_project_extraction_response(db: Session, proj) -> ProjectExtractionResponse:
+    project_docs = (
+        db.execute(
+            select(DocumentRecord)
+            .where(DocumentRecord.project_id == proj.id)
+            .order_by(asc(DocumentRecord.uploaded_at), asc(DocumentRecord.id))
+        )
+        .scalars()
+        .all()
+    )
+    doc_name_map = {doc.id: doc.original_filename for doc in project_docs}
+    doc_ids = list(doc_name_map.keys())
+    entities: list[ExtractedEntityRecord] = []
+    if doc_ids:
+        entities = (
+            db.execute(
+                select(ExtractedEntityRecord)
+                .where(ExtractedEntityRecord.document_id.in_(doc_ids))
+                .order_by(
+                    asc(ExtractedEntityRecord.document_id),
+                    asc(ExtractedEntityRecord.page_number),
+                    asc(ExtractedEntityRecord.created_at),
+                )
+            )
+            .scalars()
+            .all()
+        )
+    docs_with_entities = {e.document_id for e in entities}
+    updated_at = max((e.updated_at for e in entities), default=None)
+    items = [
+        ProjectExtractedEntityItem(
+            **{
+                "id": e.id,
+                "document_id": e.document_id,
+                "original_filename": doc_name_map.get(e.document_id, e.document_id),
+                "entity_type": e.entity_type,
+                "entity_subtype": e.entity_subtype,
+                "field_name": e.field_name,
+                "raw_value": e.raw_value,
+                "normalized_value": e.normalized_value,
+                "normalized_unit": e.normalized_unit,
+                "attributes": e.attributes,
+                "page_number": e.page_number,
+                "source_table_id": e.source_table_id,
+                "source_row_index": e.source_row_index,
+                "source_text": e.source_text,
+                "extraction_method": e.extraction_method,
+                "confidence": e.confidence,
+                "extraction_status": e.extraction_status,
+                "created_at": e.created_at,
+                "updated_at": e.updated_at,
+            }
+        )
+        for e in entities
+    ]
+    return ProjectExtractionResponse(
+        project_id=proj.id,
+        project_name=proj.name,
+        total_documents=len(project_docs),
+        documents_extracted=len(docs_with_entities),
+        total_entities=len(items),
+        updated_at=updated_at,
+        items=items,
+    )
+
+
+@router.get("/{project_id}/extraction", response_model=ProjectExtractionResponse)
+def get_project_extraction_endpoint(
+    project_id: str,
+    current_user: UserRecord = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+) -> ProjectExtractionResponse:
+    """List structured engineering entities extracted across all documents in an authorized project."""
+    proj = require_project_access(db, current_user, project_id, write=False)
+    return _build_project_extraction_response(db, proj)
+
+
+@router.post("/{project_id}/extract", response_model=ProjectExtractionResponse)
+async def run_project_extraction_endpoint(
+    project_id: str,
+    current_user: UserRecord = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+) -> ProjectExtractionResponse:
+    """Run Stage 3 structured extraction across all documents in an authorized project."""
+    proj = require_project_access(db, current_user, project_id, write=True)
+    project_docs = (
+        db.execute(
+            select(DocumentRecord)
+            .where(DocumentRecord.project_id == proj.id)
+            .order_by(asc(DocumentRecord.uploaded_at), asc(DocumentRecord.id))
+        )
+        .scalars()
+        .all()
+    )
+    for doc in project_docs:
+        await run_in_threadpool(run_document_extraction, db, doc.id)
+    return _build_project_extraction_response(db, proj)

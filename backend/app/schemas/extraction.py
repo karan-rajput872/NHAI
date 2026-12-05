@@ -88,6 +88,24 @@ class ExtractionSummaryResponse(BaseModel):
     last_extracted_at: datetime | None = None
 
 
+class ProjectExtractedEntityItem(ExtractedEntityResponse):
+    """Extracted entity enriched with its source document's original filename."""
+
+    original_filename: str
+
+
+class ProjectExtractionResponse(BaseModel):
+    """Aggregated structured extraction payload across all documents in a project."""
+
+    project_id: str
+    project_name: str
+    total_documents: int
+    documents_extracted: int
+    total_entities: int
+    updated_at: datetime | None = None
+    items: list[ProjectExtractedEntityItem]
+
+
 class ExtractionRunResponse(BaseModel):
     """Response returned after executing Stage 3 extraction on a document."""
 
