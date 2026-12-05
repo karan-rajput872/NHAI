@@ -23,7 +23,7 @@ from app.api.routes.validation import (
     router as validation_router,
 )
 from app.core.config import get_settings
-from app.core.database import bootstrap_fresh_dev_db_if_empty, init_db
+from app.core.database import bootstrap_fresh_dev_db_if_empty
 from app.core.observability import (
     RequestCorrelationMiddleware,
     get_correlation_id,
@@ -74,6 +74,7 @@ def create_app() -> FastAPI:
     application.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
+        allow_origin_regex=settings.cors_origin_regex.strip() or None,
         allow_credentials=False,
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["*"],

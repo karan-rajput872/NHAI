@@ -16,6 +16,8 @@ import type {
 import {
   ApiHttpError,
   classifyHttpErrorKind,
+  classifyNetworkOrCorsError,
+  detectApiConfigurationError,
   parseErrorResponse,
   parseJsonResponse,
   resolveApiBaseUrl,
@@ -23,6 +25,9 @@ import {
 export {
   ApiHttpError,
   classifyApiHealthState,
+  classifyHttpErrorKind,
+  classifyNetworkOrCorsError,
+  detectApiConfigurationError,
   extractApiErrorDetail,
   parseErrorResponse,
   parseJsonResponse,
@@ -93,6 +98,14 @@ export async function requestJson<T>(
   fallbackError = 'API request failed',
   markMissingAsPending = false,
 ): Promise<T> {
+  const configError = detectApiConfigurationError(
+    API_BASE_URL,
+    typeof window !== 'undefined' ? window.location.origin : undefined,
+  );
+  if (configError) {
+    throw new ApiHttpError(configError, 0, 'unconfigured');
+  }
+
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
   let response: Response;
   try {
@@ -104,11 +117,7 @@ export async function requestJson<T>(
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw err;
     }
-    throw new ApiHttpError(
-      'Backend API is unreachable. Verify network connectivity and VITE_API_BASE_URL.',
-      0,
-      'unreachable',
-    );
+    throw await classifyNetworkOrCorsError(API_BASE_URL);
   }
   if (!response.ok) {
     if (response.status === 401) {
@@ -136,11 +145,28 @@ export async function requestBlob(
   fallbackError = 'File download failed',
   signal?: AbortSignal,
 ): Promise<Blob> {
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    method: 'GET',
-    headers: buildAuthHeaders(),
-    signal,
-  });
+  const configError = detectApiConfigurationError(
+    API_BASE_URL,
+    typeof window !== 'undefined' ? window.location.origin : undefined,
+  );
+  if (configError) {
+    throw new ApiHttpError(configError, 0, 'unconfigured');
+  }
+
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${cleanPath}`, {
+      method: 'GET',
+      headers: buildAuthHeaders(),
+      signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
+    throw await classifyNetworkOrCorsError(API_BASE_URL);
+  }
   if (!response.ok) {
     if (response.status === 401) {
       clearAuthToken();
@@ -148,6 +174,7 @@ export async function requestBlob(
     throw new ApiHttpError(
       await parseErrorResponse(response, fallbackError),
       response.status,
+      classifyHttpErrorKind(response.status),
     );
   }
   return response.blob();

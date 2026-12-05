@@ -1,0 +1,140 @@
+name: Backend CI
+
+on:
+  push:
+    branches:
+      - main
+      - frontend
+  pull_request:
+    branches:
+      - main
+      - frontend
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-ci:
+    name: backend-ci
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: dpr_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    defaults:
+      run:
+        working-directory: backend
+
+    env:
+      APP_ENV: development
+      TEST_POSTGRES_URL: postgresql+psycopg://postgres:postgres@localhost:5432/dpr_test
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install system OCR and font dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
+
+      - name: Install Python dependencies and verify consistency
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip check
+
+      - name: Compile Python modules
+        run: python -B -m compileall -q app tests
+
+      - name: Verify Tesseract and PostgreSQL test prerequisites
+        run: |
+          python -B -c "
+          import os
+          from sqlalchemy import create_engine, text
+          from app.document_processing.ocr_engine import OcrSettings, TesseractOcrEngine
+
+          avail = TesseractOcrEngine(OcrSettings(enabled=True, languages='eng')).check_availability()
+          assert avail.available, f'Tesseract unavailable: {avail.reason}'
+
+          url = os.environ['TEST_POSTGRES_URL']
+          eng = create_engine(url)
+          with eng.connect() as conn:
+              assert conn.execute(text('SELECT 1')).scalar_one() == 1
+          eng.dispose()
+          print('Prerequisites OK: Tesseract and PostgreSQL ready.')
+          "
+
+      - name: Run full pytest suite (SQLite, PostgreSQL, and Tesseract OCR)
+        run: |
+          python -B -m pytest -p no:cacheprovider -v -rs --junitxml=/tmp/backend-junit.xml
+          python -B -c "
+          import xml.etree.ElementTree as ET
+          root = ET.parse('/tmp/backend-junit.xml').getroot()
+          suite = root.find('testsuite') if root.tag == 'testsuites' else root
+          tests = int(suite.attrib['tests'])
+          skipped = int(suite.attrib['skipped'])
+          failures = int(suite.attrib['failures'])
+          errors = int(suite.attrib['errors'])
+          print(f'JUnit summary: tests={tests}, skipped={skipped}, failures={failures}, errors={errors}')
+          assert tests >= 98, f'Expected at least 98 tests, saw {tests}'
+          assert skipped == 0, f'Unexpected skipped tests in CI: {skipped}'
+          assert failures == 0 and errors == 0
+          "
+
+      - name: Validate cold app import, OpenAPI schema, and health endpoint
+        run: |
+          python -B -c "
+          import sys
+          from fastapi.testclient import TestClient
+          import app.main
+
+          eager = [
+              m for m in (
+                  'app.reports.pdf_renderer',
+                  'app.reports.docx_renderer',
+                  'app.reports.excel_renderer',
+              ) if m in sys.modules
+          ]
+          assert eager == [], f'Unexpected eager renderer imports: {eager}'
+
+          schema = app.main.app.openapi()
+          paths = schema['paths']
+          for required in (
+              '/api/v1/health',
+              '/api/v1/documents/{document_id}/reports/pdf',
+              '/api/v1/documents/{document_id}/reports/docx',
+              '/api/v1/documents/{document_id}/reports/excel',
+          ):
+              assert required in paths, f'Missing OpenAPI path: {required}'
+
+          client = TestClient(app.main.app)
+          res = client.get('/api/v1/health')
+          assert res.status_code == 200, res.text
+          assert res.json()['status'] == 'ok', res.json()
+          print(f'OpenAPI OK ({len(paths)} paths) and /api/v1/health OK.')
+          "

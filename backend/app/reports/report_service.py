@@ -1,14 +1,14 @@
 """Stage 6 report generation orchestration and safe download filename helpers."""
 
+import importlib
 from pathlib import Path
 import re
+from typing import Callable
 from sqlalchemy.orm import Session
 
 from app.reports.assembler import assemble_report_payload
-from app.reports.docx_renderer import render_docx_report
-from app.reports.excel_renderer import render_excel_report
-from app.reports.pdf_renderer import render_pdf_report
 from app.schemas.observation import ObservationStatus, SeverityLevel
+from app.schemas.report import ReportPayload
 
 MEDIA_TYPES = {
     "pdf": "application/pdf",
@@ -22,9 +22,41 @@ FILENAME_SUFFIXES = {
     "excel": "_observation_register.xlsx",
 }
 
+_RENDERER_SPECS: dict[str, tuple[str, str, str]] = {
+    "pdf": ("app.reports.pdf_renderer", "render_pdf_report", "reportlab"),
+    "docx": ("app.reports.docx_renderer", "render_docx_report", "python-docx"),
+    "excel": ("app.reports.excel_renderer", "render_excel_report", "openpyxl"),
+}
+_OPTIONAL_RENDERER_TOP_PACKAGES = {"reportlab", "docx", "openpyxl"}
+
 
 class ReportGenerationError(RuntimeError):
     """Raised when rendering a report format fails unexpectedly."""
+
+
+class RendererUnavailableError(ReportGenerationError):
+    """Raised when an optional report renderer dependency is not installed."""
+
+
+def _load_renderer(report_format: str) -> Callable[[ReportPayload], bytes]:
+    """Lazily import the requested report renderer without hiding non-optional import errors."""
+    spec = _RENDERER_SPECS.get(report_format)
+    if spec is None:
+        raise ReportGenerationError(f"Unsupported report format '{report_format}'.")
+
+    module_path, func_name, package_label = spec
+    try:
+        module = importlib.import_module(module_path)
+    except ModuleNotFoundError as exc:
+        top_pkg = (exc.name or "").split(".")[0]
+        if top_pkg in _OPTIONAL_RENDERER_TOP_PACKAGES:
+            raise RendererUnavailableError(
+                f"{report_format.upper()} report export is unavailable because optional "
+                f"dependency '{package_label}' is not installed."
+            ) from exc
+        raise
+
+    return getattr(module, func_name)
 
 
 def sanitize_download_stem(original_filename: str) -> str:
@@ -43,6 +75,9 @@ def generate_report_bytes(
     observation_category: str | None = None,
 ) -> tuple[bytes, str, str]:
     """Assemble persisted Stage 2–5 data and render PDF, DOCX, or Excel bytes."""
+    if report_format not in _RENDERER_SPECS:
+        raise ReportGenerationError(f"Unsupported report format '{report_format}'.")
+
     payload = assemble_report_payload(
         db=db,
         document_id=document_id,
@@ -51,16 +86,10 @@ def generate_report_bytes(
         observation_category=observation_category,
     )
 
+    renderer = _load_renderer(report_format)
     stem = sanitize_download_stem(payload.document.original_filename)
     try:
-        if report_format == "pdf":
-            data = render_pdf_report(payload)
-        elif report_format == "docx":
-            data = render_docx_report(payload)
-        elif report_format == "excel":
-            data = render_excel_report(payload)
-        else:
-            raise ReportGenerationError(f"Unsupported report format '{report_format}'.")
+        data = renderer(payload)
     except ReportGenerationError:
         raise
     except Exception as exc:

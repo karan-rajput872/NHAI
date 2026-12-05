@@ -9,7 +9,7 @@
 1. Approve & push the Phase K+L commit to `main` on `https://github.com/karan-rajput872/NHAI`.
 2. In Render Dashboard (`dpr-intelligence-api`):
    - Verify `APP_ENV=production`, `DB_AUTO_INIT=false`, `REQUIRE_POSTGRES_IN_PRODUCTION=true`, `TRUST_PROXY_HEADERS=true`.
-   - Verify `CORS_ORIGINS` includes `https://highwayauthority-git-main-priyanshukaran25-5139.vercel.app`.
+   - Verify `CORS_ORIGINS` includes both `https://highwayauthority.vercel.app` and `https://highwayauthority-git-main-priyanshukaran25-5139.vercel.app`.
    - Set `UPLOAD_STORAGE_DIR` to a mounted Persistent Disk path (if upgraded from Free tier) and `JWT_SECRET_KEY` (>= 32 chars).
    - Run `alembic upgrade head` against Render PostgreSQL (expected head: `0009_phase_j_engineering_intelligence`).
 3. Verify live Render endpoints:

@@ -1,19 +1,23 @@
 export type ApiErrorKind =
+  | 'unconfigured'
   | 'unauthorized'
   | 'forbidden'
   | 'not_ready'
   | 'invalid_response'
   | 'server_error'
+  | 'cors_error'
   | 'unreachable'
   | 'http_error';
 
 export type ApiHealthState =
   | 'checking'
   | 'healthy'
+  | 'unconfigured'
   | 'unauthorized'
   | 'not_ready'
   | 'invalid_response'
   | 'server_error'
+  | 'cors_error'
   | 'unreachable';
 
 export interface HealthPayloadLike {
@@ -28,12 +32,35 @@ export function resolveApiBaseUrl(
 ): string {
   const trimmed = (rawEnvUrl ?? '').trim().replace(/\/+$/, '');
   if (!trimmed) {
-    return isProd ? '/api/v1' : 'http://127.0.0.1:8000/api/v1';
+    return isProd ? '' : 'http://127.0.0.1:8000/api/v1';
   }
   if (trimmed.endsWith('/api/v1')) {
     return trimmed;
   }
   return `${trimmed}/api/v1`;
+}
+
+export function detectApiConfigurationError(
+  apiBaseUrl: string,
+  currentOrigin?: string,
+): string | null {
+  const cleaned = apiBaseUrl.trim();
+  if (!cleaned) {
+    return 'VITE_API_BASE_URL is not configured for production builds. Point it to the deployed FastAPI backend URL.';
+  }
+  if (cleaned.startsWith('/')) {
+    return 'API base URL resolved to a relative path on the frontend origin. Set VITE_API_BASE_URL to the full backend URL (including https://).';
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    return 'VITE_API_BASE_URL is not a valid absolute URL. Verify the configured backend address.';
+  }
+  if (currentOrigin && parsed.origin === currentOrigin) {
+    return 'VITE_API_BASE_URL points to the frontend origin instead of the FastAPI backend API.';
+  }
+  return null;
 }
 
 export class ApiHttpError extends Error {
@@ -55,10 +82,74 @@ export class ApiHttpError extends Error {
 export function classifyHttpErrorKind(statusCode: number): ApiErrorKind {
   if (statusCode === 401) return 'unauthorized';
   if (statusCode === 403) return 'forbidden';
-  if (statusCode === 503) return 'not_ready';
+  if (statusCode === 502 || statusCode === 503 || statusCode === 504) {
+    return 'not_ready';
+  }
   if (statusCode >= 500) return 'server_error';
   if (statusCode === 0) return 'unreachable';
   return 'http_error';
+}
+
+export async function classifyNetworkOrCorsError(
+  apiBaseUrl: string,
+  options?: {
+    currentOrigin?: string;
+    isOnline?: boolean;
+    probeNoCors?: (url: string) => Promise<void>;
+  },
+): Promise<ApiHttpError> {
+  const currentOrigin =
+    options?.currentOrigin ??
+    (typeof window !== 'undefined' ? window.location.origin : undefined);
+  const configError = detectApiConfigurationError(apiBaseUrl, currentOrigin);
+  if (configError) {
+    return new ApiHttpError(configError, 0, 'unconfigured');
+  }
+
+  const isOnline =
+    options?.isOnline ??
+    (typeof navigator !== 'undefined' ? navigator.onLine : true);
+  if (!isOnline) {
+    return new ApiHttpError(
+      'Browser is offline. Verify your network connection and retry.',
+      0,
+      'unreachable',
+    );
+  }
+
+  let isCrossOrigin = false;
+  try {
+    isCrossOrigin = Boolean(
+      currentOrigin && new URL(apiBaseUrl).origin !== currentOrigin,
+    );
+  } catch {
+    isCrossOrigin = false;
+  }
+
+  if (isCrossOrigin) {
+    const probeUrl = `${apiBaseUrl}/health`;
+    const probe =
+      options?.probeNoCors ??
+      (async (url: string) => {
+        await fetch(url, { mode: 'no-cors', cache: 'no-store' });
+      });
+    try {
+      await probe(probeUrl);
+      return new ApiHttpError(
+        'Cross-origin (CORS) request was blocked by the backend API. Ensure CORS_ORIGINS on the backend includes this frontend origin.',
+        0,
+        'cors_error',
+      );
+    } catch {
+      // Backend itself could not be reached over TCP/TLS.
+    }
+  }
+
+  return new ApiHttpError(
+    'Network error: unable to reach the backend API. Verify the FastAPI server is running and reachable.',
+    0,
+    'unreachable',
+  );
 }
 
 interface FastAPIValidationErrorItem {
@@ -126,9 +217,13 @@ export async function parseErrorResponse(
       return fallback;
     }
     if (looksLikeHtmlPayload(text, contentType)) {
-      return `${fallback}: Received HTML instead of JSON (check VITE_API_BASE_URL or backend proxy).`;
+      return `${fallback}: Received HTML instead of JSON (verify VITE_API_BASE_URL points to the FastAPI backend).`;
     }
-    if (contentType.includes('application/json') || text.startsWith('{') || text.startsWith('[')) {
+    if (
+      contentType.includes('application/json') ||
+      text.startsWith('{') ||
+      text.startsWith('[')
+    ) {
       const body: unknown = JSON.parse(text);
       return extractApiErrorDetail(body, fallback);
     }
@@ -169,10 +264,12 @@ export function classifyApiHealthState(
   }
   if (error) {
     if (error instanceof ApiHttpError) {
+      if (error.kind === 'unconfigured') return 'unconfigured';
       if (error.kind === 'unauthorized') return 'unauthorized';
       if (error.kind === 'not_ready') return 'not_ready';
       if (error.kind === 'invalid_response') return 'invalid_response';
       if (error.kind === 'server_error') return 'server_error';
+      if (error.kind === 'cors_error') return 'cors_error';
       if (error.kind === 'unreachable') return 'unreachable';
     }
     return 'unreachable';

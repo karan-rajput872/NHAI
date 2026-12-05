@@ -1,13 +1,4 @@
-import {
-  API_BASE_URL,
-  ApiHttpError,
-  PendingBackendEndpointError,
-  buildAuthHeaders,
-  clearAuthToken,
-  parseErrorResponse,
-  parseJsonResponse,
-} from './api';
-import { classifyHttpErrorKind } from './apiUtils';
+import { PendingBackendEndpointError, requestJson } from './api';
 import type {
   CreateProjectRequest,
   DPRProject,
@@ -93,42 +84,7 @@ async function projectRequestJson<T>(
   fallbackError = 'Project API request failed',
 ): Promise<T> {
   assertProjectsEndpointAvailable(path);
-
-  let response: Response;
-  try {
-    response = await fetch(`${API_BASE_URL}${path}`, {
-      ...options,
-      headers: buildAuthHeaders(options.headers),
-    });
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      throw err;
-    }
-    throw new ApiHttpError(
-      'Backend API is unreachable while requesting projects.',
-      0,
-      'unreachable',
-    );
-  }
-  if (!response.ok) {
-    if (response.status === 401) {
-      clearAuthToken();
-    }
-    if (
-      response.status === 404 ||
-      response.status === 405 ||
-      response.status === 501
-    ) {
-      throw new PendingBackendEndpointError(path, response.status);
-    }
-    throw new ApiHttpError(
-      await parseErrorResponse(response, fallbackError),
-      response.status,
-      classifyHttpErrorKind(response.status),
-    );
-  }
-
-  return parseJsonResponse<T>(response);
+  return requestJson<T>(path, options, fallbackError, true);
 }
 
 /**

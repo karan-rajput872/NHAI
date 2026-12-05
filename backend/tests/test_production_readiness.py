@@ -250,3 +250,41 @@ def test_custom_storage_dirs_and_report_download_headers(
         assert "nh48_volume1_review_report.pdf" in rep.headers.get("content-disposition", "")
     finally:
         get_settings.cache_clear()
+
+
+def test_cors_normalizes_trailing_slashes_and_permits_vercel_production_origin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Trailing slashes in CORS_ORIGINS must normalize so exact Vercel origins match."""
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-prod-jwt-secret-key-at-least-32-chars")
+    monkeypatch.setenv(
+        "CORS_ORIGINS",
+        "https://highwayauthority.vercel.app/, https://highwayauthority-git-main-priyanshukaran25-5139.vercel.app",
+    )
+    get_settings.cache_clear()
+    try:
+        app = create_app()
+        client = TestClient(app)
+
+        pre = client.options(
+            "/api/v1/health",
+            headers={
+                "Origin": "https://highwayauthority.vercel.app",
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        assert pre.status_code == 200
+        assert pre.headers.get("access-control-allow-origin") == "https://highwayauthority.vercel.app"
+
+        blocked = client.options(
+            "/api/v1/health",
+            headers={
+                "Origin": "https://untrusted-site.example.com",
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        assert blocked.status_code == 400
+        assert blocked.headers.get("access-control-allow-origin") is None
+    finally:
+        get_settings.cache_clear()

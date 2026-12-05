@@ -1,13 +1,13 @@
 import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
-  ClipboardCheck,
   FileText,
   FileUp,
   FolderKanban,
   FolderPlus,
   Layers,
-  ShieldAlert,
+  LogIn,
+  RefreshCw,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { PageHeader } from '../components/PageHeader';
@@ -53,8 +53,8 @@ function statusTone(status: ProjectStatus) {
 export function OverviewPage() {
   const {
     backendOnline,
-    apiStatusState,
-    healthError,
+    recheckHealth,
+    isCheckingHealth,
     currentUser,
     activeProjectId,
     processedDocs,
@@ -64,7 +64,8 @@ export function OverviewPage() {
     queryKey: ['projects', currentUser?.id ?? 'anon'],
     queryFn: ({ signal }) => listProjects(signal),
     retry: false,
-    enabled: PROJECTS_API_AVAILABLE && Boolean(currentUser) && backendOnline === true,
+    enabled:
+      PROJECTS_API_AVAILABLE && Boolean(currentUser) && backendOnline === true,
   });
 
   const projects = projectsQuery.data ?? [];
@@ -78,21 +79,19 @@ export function OverviewPage() {
   );
 
   const projectBase = `/projects/${activeProjectId}`;
-  const contextLabel =
+  const workspaceLabel =
     activeProjectId === 'default'
-      ? currentUser
-        ? 'All Persisted DPR Projects'
-        : 'Sign in required for persisted project workspace'
-      : `Project: ${activeProjectId}`;
+      ? 'Temporary session'
+      : `Project ${activeProjectId}`;
 
   const projectColumns: DataTableColumn<ProjectSummary>[] = [
     {
       key: 'name',
       header: 'Project',
       render: (p) => (
-        <div>
-          <p className="font-medium text-slate-900">{p.name}</p>
-          <p className="text-xs text-slate-500">{p.consultant_name}</p>
+        <div className="min-w-0">
+          <p className="truncate font-medium text-slate-900">{p.name}</p>
+          <p className="truncate text-xs text-slate-500">{p.consultant_name}</p>
         </div>
       ),
     },
@@ -100,14 +99,14 @@ export function OverviewPage() {
       key: 'nh',
       header: 'Corridor',
       render: (p) => (
-        <span className="text-slate-700">
+        <span className="text-xs text-slate-700">
           {p.nh_number} &middot; {p.state}
         </span>
       ),
     },
     {
       key: 'status',
-      header: 'Appraisal Status',
+      header: 'Status',
       render: (p) => (
         <StatusBadge
           tone={statusTone(p.status)}
@@ -130,6 +129,7 @@ export function OverviewPage() {
     },
   ];
 
+  const hasLiveProjects = Boolean(currentUser) && projectsQuery.isSuccess;
   const statusCounts = STATUS_BUCKETS.reduce<Record<ProjectStatus, number>>(
     (acc, status) => {
       acc[status] = projects.filter((p) => p.status === status).length;
@@ -146,14 +146,12 @@ export function OverviewPage() {
   );
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <PageHeader
-        title="Welcome to DPR SENTRY"
-        description={`NHAI Engineering Appraisal Overview · Active context: ${contextLabel}`}
-        badgeLabel={backendOnline ? 'Health API Live' : 'Backend Check'}
-        badgeTone={backendOnline ? 'live' : 'pending'}
+        title="Appraisal Overview"
+        description={`Active workspace: ${workspaceLabel}`}
         actions={
-          <div className="flex flex-wrap items-center gap-2">
+          <>
             <Link to="/projects/new">
               <Button
                 variant="primary"
@@ -161,15 +159,6 @@ export function OverviewPage() {
                 leftIcon={<FolderPlus className="h-3.5 w-3.5" />}
               >
                 Create DPR Project
-              </Button>
-            </Link>
-            <Link to="/projects">
-              <Button
-                variant="secondary"
-                size="sm"
-                leftIcon={<FolderKanban className="h-3.5 w-3.5" />}
-              >
-                View All Projects
               </Button>
             </Link>
             <Link to={`${projectBase}/documents`}>
@@ -181,108 +170,113 @@ export function OverviewPage() {
                 Upload Documents
               </Button>
             </Link>
-          </div>
+          </>
         }
       />
 
-      {!currentUser && apiStatusState === 'healthy' && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900">
-          <div>
-            <strong>Backend Connected ({contextLabel}):</strong> Sign in to
-            create projects, persist uploaded DPRs, and run engineering
-            validations.
-          </div>
-          <Link
-            to="/login"
-            className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
-          >
-            Sign in
-          </Link>
-        </div>
-      )}
-
-      {healthError && apiStatusState !== 'healthy' && (
-        <div
-          role="alert"
-          className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
-        >
-          <strong>API Status ({apiStatusState}):</strong> {healthError}
-        </div>
-      )}
-
-      {/* KPI Cards */}
-      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      {/* Four Compact KPI Cards */}
+      <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard
-          label="Total DPR Projects"
-          icon={<FolderKanban className="h-4 w-4" />}
-          value={currentUser ? projects.length : '—'}
-          hint={
-            currentUser
-              ? 'Persisted in backend database'
-              : 'Sign in required to load projects'
-          }
-          badge={
-            currentUser ? (
-              <StatusBadge tone="live" label="Persisted" />
-            ) : (
-              <StatusBadge tone="warning" label="Auth Required" />
-            )
-          }
+          label="DPR Projects"
+          icon={<FolderKanban className="h-3.5 w-3.5 text-slate-500" />}
+          value={hasLiveProjects ? projects.length : '—'}
+          hint={currentUser ? 'Persisted workspaces' : 'Sign in to load'}
         />
-
         <StatCard
-          label="Total Documents"
-          icon={<FileText className="h-4 w-4" />}
-          value={currentUser ? totalPersistedDocs : processedDocs.length}
-          hint={
-            currentUser
-              ? 'Associated with persisted projects'
-              : 'Session preview only until signed in'
-          }
-          badge={
-            <StatusBadge
-              tone={currentUser ? 'live' : 'warning'}
-              label={currentUser ? 'Persisted' : 'Session'}
-            />
-          }
+          label="Documents"
+          icon={<FileText className="h-3.5 w-3.5 text-blue-600" />}
+          value={hasLiveProjects ? totalPersistedDocs : processedDocs.length}
+          hint={hasLiveProjects ? 'Project total' : 'Temporary session'}
         />
-
         <StatCard
           label="Processed Pages"
-          icon={<Layers className="h-4 w-4" />}
+          icon={<Layers className="h-3.5 w-3.5 text-emerald-600" />}
           value={totalPagesProcessed}
-          hint="Extracted via PyMuPDF endpoint"
-          badge={<StatusBadge tone="live" label="Live" />}
+          hint="Extracted in session"
         />
-
         <StatCard
-          label="Validation & Risk Console"
-          icon={<ShieldAlert className="h-4 w-4" />}
-          value={activeProjectId !== 'default' ? 'Ready' : 'Select Project'}
-          hint="Select a project to inspect findings & risks"
-          badge={<StatusBadge tone="live" label="Available" />}
+          label="Active Workspace"
+          icon={<Activity className="h-3.5 w-3.5 text-slate-500" />}
+          value={activeProjectId === 'default' ? 'Session' : activeProjectId}
+          hint={
+            activeProjectId === 'default'
+              ? 'Temporary session'
+              : 'Selected DPR project'
+          }
         />
       </section>
 
-      {/* Recent DPR Projects + Appraisal Status Distribution */}
-      <div className="grid gap-6 lg:grid-cols-12">
-        <section className="space-y-3 lg:col-span-8">
+      {/* Recent DPR Projects + Appraisal Status Summary */}
+      <div className="grid gap-4 lg:grid-cols-12">
+        <section className="space-y-2.5 lg:col-span-8">
           <SectionHeader
             title="Recent DPR Projects"
-            description="Latest highway DPR submissions registered for appraisal."
             actions={
               <Link
                 to="/projects"
                 className="text-xs font-medium text-blue-600 hover:underline"
               >
-                View All &rarr;
+                View all &rarr;
               </Link>
             }
           />
 
-          {PROJECTS_API_AVAILABLE && projectsQuery.isLoading ? (
+          {backendOnline === false ? (
+            <EmptyState
+              icon={<FolderKanban className="h-5 w-5" />}
+              title="Backend APIs unavailable"
+              description="Connect to the FastAPI backend to load persisted DPR projects and appraisal status."
+              action={
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={isCheckingHealth}
+                  leftIcon={<RefreshCw className="h-3.5 w-3.5" />}
+                  onClick={() => void recheckHealth()}
+                >
+                  Retry Connection
+                </Button>
+              }
+            />
+          ) : !currentUser ? (
+            <EmptyState
+              icon={<FolderKanban className="h-5 w-5" />}
+              title="Sign in to view DPR projects"
+              description="Authenticate to create projects, persist uploaded DPRs, and track appraisal status."
+              action={
+                <Link to="/login">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    leftIcon={<LogIn className="h-3.5 w-3.5" />}
+                  >
+                    Sign in
+                  </Button>
+                </Link>
+              }
+            />
+          ) : projectsQuery.isLoading ? (
             <LoadingState label="Loading recent DPR projects..." />
-          ) : PROJECTS_API_AVAILABLE && projectsQuery.isSuccess ? (
+          ) : projectsQuery.isError ? (
+            <EmptyState
+              icon={<FolderKanban className="h-5 w-5" />}
+              title="Unable to load DPR projects"
+              description={
+                projectsQuery.error instanceof Error
+                  ? projectsQuery.error.message
+                  : 'Project request failed.'
+              }
+              action={
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void projectsQuery.refetch()}
+                >
+                  Retry
+                </Button>
+              }
+            />
+          ) : (
             <DataTable
               columns={projectColumns}
               data={projects.slice(0, 5)}
@@ -290,8 +284,8 @@ export function OverviewPage() {
               emptyState={
                 <EmptyState
                   icon={<FolderKanban className="h-5 w-5" />}
-                  title="No DPR projects created yet"
-                  description="Register a DPR project to organize volumes and run validation checks."
+                  title="No DPR projects yet"
+                  description="Register a DPR project to organize volumes and run engineering validations."
                   action={
                     <Link to="/projects/new">
                       <Button variant="primary" size="sm">
@@ -302,135 +296,87 @@ export function OverviewPage() {
                 />
               }
             />
-          ) : (
-            <EmptyState
-              icon={<FolderKanban className="h-5 w-5" />}
-              title="Project Registry Unavailable (Pending Backend API)"
-              description="GET /api/v1/projects is not yet implemented on the backend. No fabricated project records are shown."
-              action={
-                <Link to="/projects/new">
-                  <Button variant="secondary" size="sm">
-                    Inspect Project Form
-                  </Button>
-                </Link>
-              }
-            />
           )}
         </section>
 
-        <section className="space-y-3 lg:col-span-4">
-          <SectionHeader
-            title="Appraisal Status Distribution"
-            description="Portfolio breakdown by review stage."
-          />
-
-          <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-xs">
-            <ul className="divide-y divide-slate-100 text-sm">
+        <section className="space-y-2.5 lg:col-span-4">
+          <SectionHeader title="Appraisal Status Summary" />
+          <div className="rounded-lg border border-slate-200 bg-white p-3.5 shadow-xs">
+            <ul className="divide-y divide-slate-100 text-xs">
               {STATUS_BUCKETS.map((status) => (
                 <li
                   key={status}
-                  className="flex items-center justify-between py-2.5 first:pt-0 last:pb-0"
+                  className="flex items-center justify-between py-2 first:pt-0 last:pb-0"
                 >
                   <StatusBadge
                     tone={statusTone(status)}
                     label={PROJECT_STATUS_LABELS[status]}
                   />
-                  <span className="font-mono text-xs font-semibold text-slate-700">
-                    {PROJECTS_API_AVAILABLE ? statusCounts[status] : '—'}
+                  <span className="font-mono font-semibold text-slate-700">
+                    {hasLiveProjects ? statusCounts[status] : '—'}
                   </span>
                 </li>
               ))}
             </ul>
-            {!PROJECTS_API_AVAILABLE && (
-              <p className="mt-3 border-t border-slate-100 pt-2.5 text-[11px] text-slate-500">
-                Counts populate automatically once{' '}
-                <code className="font-mono">GET /api/v1/projects</code> is
-                deployed.
-              </p>
-            )}
           </div>
         </section>
       </div>
 
-      {/* Recent Processing Activity + Recent Validation Findings */}
-      <div className="grid gap-6 lg:grid-cols-2">
-        <section className="space-y-3">
-          <SectionHeader
-            title="Recent Processing Activity"
-            description="Documents processed via POST /api/v1/documents/process in this session."
-            actions={
-              <Link
-                to={`${projectBase}/documents`}
-                className="text-xs font-medium text-blue-600 hover:underline"
-              >
-                Upload Documents &rarr;
-              </Link>
-            }
-          />
+      {/* Processing Activity */}
+      <section className="space-y-2.5">
+        <SectionHeader
+          title="Processing Activity"
+          actions={
+            <Link
+              to={`${projectBase}/documents`}
+              className="text-xs font-medium text-blue-600 hover:underline"
+            >
+              Open Document Upload &rarr;
+            </Link>
+          }
+        />
 
-          {processedDocs.length === 0 ? (
-            <EmptyState
-              icon={<Activity className="h-5 w-5" />}
-              title="No processing activity in this session"
-              description="Upload a digital DPR PDF to extract page-level text and inspect processing metrics."
-              action={
-                <Link to={`${projectBase}/documents`}>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    leftIcon={<FileUp className="h-3.5 w-3.5" />}
-                  >
-                    Upload Documents
-                  </Button>
-                </Link>
-              }
-            />
-          ) : (
-            <div className="rounded-lg border border-slate-200 bg-white shadow-xs">
-              <ul className="divide-y divide-slate-200">
-                {processedDocs.slice(0, 5).map((doc) => (
-                  <li
-                    key={`${doc.document_name}-${doc.processed_at}`}
-                    className="flex items-center justify-between gap-3 px-4 py-3 text-sm"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate font-medium text-slate-900">
-                        {doc.document_name}
-                      </p>
-                      <p className="text-xs text-slate-500">
-                        {doc.page_count} page(s) &middot;{' '}
-                        {doc.total_characters.toLocaleString()} chars
-                      </p>
-                    </div>
-                    <StatusBadge tone="completed" label="Extracted" />
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </section>
-
-        <section className="space-y-3">
-          <SectionHeader
-            title="Recent Validation Findings"
-            description="Latest rule discrepancies flagged by the validation engine."
-            actions={
-              <Link
-                to={`${projectBase}/findings`}
-                className="text-xs font-medium text-blue-600 hover:underline"
-              >
-                Findings Workbench &rarr;
-              </Link>
-            }
-          />
-
+        {processedDocs.length === 0 ? (
           <EmptyState
-            icon={<ClipboardCheck className="h-5 w-5" />}
-            title="No Validation Findings Available"
-            description="Validation rule evaluation (GET /api/v1/projects/{id}/findings) is not yet implemented on the backend. No simulated findings are displayed."
+            icon={<Activity className="h-5 w-5" />}
+            title="No documents processed in this session"
+            description="Upload a digital DPR PDF to extract page text and review document metrics."
+            action={
+              <Link to={`${projectBase}/documents`}>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  leftIcon={<FileUp className="h-3.5 w-3.5" />}
+                >
+                  Upload Documents
+                </Button>
+              </Link>
+            }
           />
-        </section>
-      </div>
+        ) : (
+          <div className="rounded-lg border border-slate-200 bg-white shadow-xs">
+            <ul className="divide-y divide-slate-200">
+              {processedDocs.slice(0, 5).map((doc) => (
+                <li
+                  key={`${doc.document_name}-${doc.processed_at}`}
+                  className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate font-medium text-slate-900">
+                      {doc.document_name}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {doc.page_count} page(s) &middot;{' '}
+                      {doc.total_characters.toLocaleString()} chars
+                    </p>
+                  </div>
+                  <StatusBadge tone="completed" label="Extracted" />
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

@@ -69,6 +69,7 @@ class Settings(BaseSettings):
     app_env: str = "development"
     api_v1_prefix: str = "/api/v1"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    cors_origin_regex: str = ""
     max_upload_size_mb: int = Field(default=25, gt=0)
     temp_upload_dir: str = ".tmp_uploads"
     database_url: str = "sqlite:///./data/dpr_intelligence.db"
@@ -124,6 +125,10 @@ class Settings(BaseSettings):
             raise ValueError(
                 "Wildcard '*' CORS origin is not permitted when APP_ENV is production."
             )
+        if self.is_production and self.cors_origin_regex.strip() in {".*", "^.*$"}:
+            raise ValueError(
+                "Unrestricted CORS_ORIGIN_REGEX is not permitted when APP_ENV is production."
+            )
         if self.is_production:
             if self.require_postgres_in_production and self.uses_local_sqlite:
                 raise ValueError(
@@ -174,9 +179,9 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [
-            origin.strip()
+            origin.strip().rstrip("/")
             for origin in self.cors_origins.split(",")
-            if origin.strip()
+            if origin.strip().rstrip("/")
         ]
 
     @property

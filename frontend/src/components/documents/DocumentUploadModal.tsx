@@ -273,7 +273,7 @@ export function DocumentUploadModal({
               Target:{' '}
               <span className="font-medium text-slate-700">
                 {projectId === 'default'
-                  ? 'Temporary Session Workspace (In-Memory)'
+                  ? 'Temporary session'
                   : `Project ${projectId}`}
               </span>{' '}
               &middot; Max {effectiveMaxMb} MB per PDF
@@ -291,12 +291,12 @@ export function DocumentUploadModal({
         </div>
 
         <div className="flex-1 space-y-4 overflow-y-auto p-6">
-          <div className="flex items-start gap-2 rounded-md border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
-            <Info className="mt-0.5 h-4 w-4 shrink-0 text-blue-600" />
+          <div className="flex items-start gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+            <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-blue-600" />
             <p>
-              {PROJECT_DOCUMENTS_API_AVAILABLE
-                ? `Uploading to asynchronous endpoint POST /api/v1/projects/${projectId}/documents.`
-                : 'Persistent project document storage is not yet supported by the backend. Files are sent sequentially to the live endpoint POST /api/v1/documents/process and retained in temporary session memory only.'}
+              {PROJECT_DOCUMENTS_API_AVAILABLE && projectId !== 'default'
+                ? `Uploading to Project ${projectId}.`
+                : 'Files are processed via the live PDF extraction endpoint and held in temporary session memory.'}
             </p>
           </div>
 
