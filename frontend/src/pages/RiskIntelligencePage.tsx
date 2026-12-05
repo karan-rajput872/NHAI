@@ -180,10 +180,19 @@ export function RiskIntelligencePage() {
   if (unauthenticated) {
     return (
       <div className="rounded-lg border border-amber-200 bg-amber-50 p-6">
-        <h2 className="text-base font-semibold text-amber-900">Workspace session unavailable</h2>
+        <h2 className="text-base font-semibold text-amber-900">Authentication required</h2>
         <p className="mt-1 text-sm text-amber-800">
-          Your guest workspace session could not be verified for this project. Refresh the page to initialize a fresh guest workspace.
+          Your session is missing or expired. Sign in to inspect risk intelligence for this project.
         </p>
+        <div className="mt-3">
+          <Link
+            to="/login"
+            state={{ from: location.pathname }}
+            className="inline-flex items-center rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
+          >
+            Sign in
+          </Link>
+        </div>
       </div>
     );
   }

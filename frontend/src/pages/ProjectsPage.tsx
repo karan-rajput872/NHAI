@@ -37,16 +37,19 @@ function statusTone(status: ProjectStatus) {
 }
 
 export function ProjectsPage() {
-  const { backendOnline } = useDprSession();
+  const { backendOnline, currentUser, isAuthLoading } = useDprSession();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ProjectStatus>('all');
   const [sortBy, setSortBy] = useState<SortOption>('created_desc');
 
   const projectsQuery = useQuery({
-    queryKey: ['projects'],
+    queryKey: ['projects', currentUser?.id ?? 'anon'],
     queryFn: ({ signal }) => listProjects(signal),
     retry: false,
-    enabled: PROJECTS_API_AVAILABLE && backendOnline !== false,
+    enabled:
+      PROJECTS_API_AVAILABLE &&
+      Boolean(currentUser) &&
+      backendOnline === true,
   });
 
   const filteredAndSorted = useMemo(() => {
@@ -247,6 +250,21 @@ export function ProjectsPage() {
             'POST /api/v1/projects',
             'GET /api/v1/projects/{project_id}',
           ]}
+        />
+      ) : isAuthLoading || (!currentUser && backendOnline === true) ? (
+        <LoadingState label="Initializing authenticated workspace..." />
+      ) : !currentUser ? (
+        <EmptyState
+          icon={<FolderKanban className="h-5 w-5" />}
+          title="Sign in required to load DPR projects"
+          description="Sign in with your NHAI engineering account to view and manage your DPR projects."
+          action={
+            <Link to="/login" state={{ from: '/projects' }}>
+              <Button variant="primary" size="sm">
+                Sign in
+              </Button>
+            </Link>
+          }
         />
       ) : projectsQuery.isLoading ? (
         <LoadingState label="Loading DPR project portfolio..." />

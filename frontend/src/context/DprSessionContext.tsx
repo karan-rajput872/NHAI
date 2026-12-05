@@ -9,10 +9,12 @@ import {
 } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  ApiHttpError,
   classifyApiHealthState,
   fetchHealth,
   getAuthToken,
   processDocument,
+  subscribeToUnauthorized,
   type ApiHealthState,
 } from '../services/api';
 import {
@@ -53,10 +55,13 @@ interface DprSessionContextValue {
   isCheckingHealth: boolean;
   recheckHealth: () => Promise<void>;
   currentUser: AuthUser | null;
+  isAuthenticated: boolean;
   isAuthLoading: boolean;
   authError: string | null;
   retryGuestSession: () => void;
+  clearAuthError: () => void;
   refreshCurrentUser: () => Promise<void>;
+  startGuestSession: () => Promise<boolean>;
   signOut: () => void;
   activeProjectId: string;
   setActiveProjectId: (projectId: string) => void;
@@ -109,6 +114,9 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
   const [notifications, setNotifications] = useState<SessionNotification[]>([]);
   const uploadLockRef = useRef(false);
   const guestInitRef = useRef(false);
+  const explicitSignOutRef = useRef(false);
+  const sessionInvalidatedRef = useRef(false);
+  const previousUserIdRef = useRef<string | null>(null);
 
   const healthQuery = useQuery({
     queryKey: ['backend-health'],
@@ -138,6 +146,20 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
     await healthQuery.refetch();
   }, [healthQuery]);
 
+  const clearAuthError = useCallback(() => {
+    setAuthError(null);
+  }, []);
+
+  const clearUserWorkspaceState = useCallback(() => {
+    setActiveProjectId('default');
+    setProcessedDocs([]);
+    setManagedDocs([]);
+    setSelectedDocIndex(0);
+    setSelectedManagedDocId(null);
+    setUploadError(null);
+    queryClient.clear();
+  }, [queryClient]);
+
   const refreshCurrentUser = useCallback(async () => {
     if (!getAuthToken()) {
       setCurrentUser(null);
@@ -147,54 +169,90 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
     setIsAuthLoading(true);
     try {
       const user = await fetchCurrentUser();
+      if (user && previousUserIdRef.current && previousUserIdRef.current !== user.id) {
+        clearUserWorkspaceState();
+      }
+      previousUserIdRef.current = user?.id ?? null;
+      explicitSignOutRef.current = false;
+      sessionInvalidatedRef.current = false;
+      setAuthError(null);
       setCurrentUser(user);
     } catch {
       clearAuthSession();
+      previousUserIdRef.current = null;
+      sessionInvalidatedRef.current = true;
       setCurrentUser(null);
+      setAuthError(
+        'Your session has expired or could not be verified. Please sign in to continue.',
+      );
     } finally {
       setIsAuthLoading(false);
     }
-  }, []);
+  }, [clearUserWorkspaceState]);
+
+  const startGuestSession = useCallback(async (): Promise<boolean> => {
+    setIsAuthLoading(true);
+    setAuthError(null);
+    explicitSignOutRef.current = false;
+    sessionInvalidatedRef.current = false;
+    guestInitRef.current = true;
+    try {
+      const res = await createGuestSession();
+      if (previousUserIdRef.current && previousUserIdRef.current !== res.user.id) {
+        clearUserWorkspaceState();
+      }
+      previousUserIdRef.current = res.user.id;
+      setCurrentUser(res.user);
+      return true;
+    } catch (err) {
+      setCurrentUser(null);
+      const message =
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Unable to initialize guest workspace. Please sign in to continue.';
+      setAuthError(message);
+      return false;
+    } finally {
+      setIsAuthLoading(false);
+    }
+  }, [clearUserWorkspaceState]);
 
   const signOut = useCallback(() => {
+    explicitSignOutRef.current = true;
+    sessionInvalidatedRef.current = false;
+    guestInitRef.current = false;
+    previousUserIdRef.current = null;
     clearAuthSession();
     setCurrentUser(null);
-    guestInitRef.current = false;
-    queryClient.removeQueries({ queryKey: ['projects'] });
-  }, [queryClient]);
+    setAuthError(null);
+    clearUserWorkspaceState();
+  }, [clearUserWorkspaceState]);
+
+  useEffect(() => {
+    return subscribeToUnauthorized(() => {
+      sessionInvalidatedRef.current = true;
+      previousUserIdRef.current = null;
+      setCurrentUser(null);
+      clearUserWorkspaceState();
+      setAuthError(
+        'Your session has expired or is invalid. Please sign in to continue.',
+      );
+      setNotifications((prev) => [
+        {
+          id: `${Date.now()}-auth-expired`,
+          tone: 'error',
+          title: 'Authentication Required',
+          message:
+            'Your session expired or was rejected (HTTP 401). Sign in again to upload or access DPR documents.',
+        },
+        ...prev.slice(0, 2),
+      ]);
+    });
+  }, [clearUserWorkspaceState]);
 
   useEffect(() => {
     void refreshCurrentUser();
   }, [refreshCurrentUser]);
-
-  const initializeGuestSession = useCallback(() => {
-    guestInitRef.current = true;
-    setAuthError(null);
-    setIsAuthLoading(true);
-    void createGuestSession()
-      .then((res) => {
-        setCurrentUser(res.user);
-        setAuthError(null);
-      })
-      .catch((err) => {
-        setCurrentUser(null);
-        setAuthError(
-          err instanceof Error
-            ? err.message
-            : 'Unable to initialize guest workspace.',
-        );
-      })
-      .finally(() => {
-        setIsAuthLoading(false);
-      });
-  }, []);
-
-  const retryGuestSession = useCallback(() => {
-    if (isAuthLoading) return;
-    clearAuthSession();
-    guestInitRef.current = false;
-    initializeGuestSession();
-  }, [initializeGuestSession, isAuthLoading]);
 
   useEffect(() => {
     if (
@@ -202,13 +260,42 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
       isAuthLoading ||
       currentUser !== null ||
       getAuthToken() !== null ||
-      guestInitRef.current
+      guestInitRef.current ||
+      explicitSignOutRef.current ||
+      sessionInvalidatedRef.current
     ) {
       return;
     }
 
-    initializeGuestSession();
-  }, [backendOnline, isAuthLoading, currentUser, initializeGuestSession]);
+    guestInitRef.current = true;
+    setIsAuthLoading(true);
+    void createGuestSession()
+      .then((res) => {
+        previousUserIdRef.current = res.user.id;
+        setAuthError(null);
+        setCurrentUser(res.user);
+      })
+      .catch((err) => {
+        setCurrentUser(null);
+        const message =
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : 'Unable to initialize guest workspace.';
+        setAuthError(message);
+      })
+      .finally(() => {
+        setIsAuthLoading(false);
+      });
+  }, [backendOnline, isAuthLoading, currentUser]);
+
+  const retryGuestSession = useCallback(() => {
+    if (isAuthLoading) return;
+    clearAuthSession();
+    guestInitRef.current = false;
+    explicitSignOutRef.current = false;
+    sessionInvalidatedRef.current = false;
+    void startGuestSession();
+  }, [isAuthLoading, startGuestSession]);
 
   const dismissNotification = useCallback((id: string) => {
     setNotifications((prev) => prev.filter((item) => item.id !== id));
@@ -216,6 +303,13 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
 
   const uploadPdf = useCallback(async (file: File) => {
     if (uploadLockRef.current) return;
+    if (!getAuthToken() || !currentUser) {
+      const msg =
+        'Authentication required. Please sign in before uploading DPR PDFs.';
+      setUploadError(msg);
+      setAuthError((prev) => prev ?? msg);
+      return;
+    }
     uploadLockRef.current = true;
     setIsUploading(true);
     setUploadError(null);
@@ -266,7 +360,7 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
       uploadLockRef.current = false;
       setIsUploading(false);
     }
-  }, [activeProjectId]);
+  }, [activeProjectId, currentUser]);
 
   const uploadDocumentsBatch = useCallback(
     async (
@@ -282,10 +376,36 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
       ) => void,
     ) => {
       if (uploadLockRef.current || items.length === 0) return;
+
+      if (!getAuthToken() || !currentUser) {
+        const authMsg =
+          'Authentication credentials were not provided. Please sign in to upload DPR documents.';
+        setUploadError(authMsg);
+        setAuthError((prev) => prev ?? authMsg);
+        for (const item of items) {
+          onItemUpdate?.(item.localId, {
+            status: 'failed',
+            uploadProgressPct: 0,
+            errorMessage: authMsg,
+          });
+        }
+        setNotifications((prev) => [
+          {
+            id: `${Date.now()}-auth-missing`,
+            tone: 'error',
+            title: 'Sign In Required',
+            message: authMsg,
+          },
+          ...prev.slice(0, 2),
+        ]);
+        return;
+      }
+
       uploadLockRef.current = true;
       setIsUploading(true);
       setUploadError(null);
 
+      const itemIds = new Set(items.map((item) => item.localId));
       const nowIso = new Date().toISOString();
       const initialRecords: ManagedDocument[] = items.map((item) => ({
         id: item.localId,
@@ -306,10 +426,14 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
         source: 'session_sync_api',
       }));
 
-      setManagedDocs((prev) => [...initialRecords, ...prev]);
+      setManagedDocs((prev) => [
+        ...initialRecords,
+        ...prev.filter((doc) => !itemIds.has(doc.id)),
+      ]);
 
       let succeeded = 0;
       let failed = 0;
+      let stoppedForAuth = false;
 
       for (const item of items) {
         let lastProgressPct = 0;
@@ -406,8 +530,11 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
           );
         } catch (err) {
           failed += 1;
-          const message =
-            err instanceof Error
+          const isUnauthorized =
+            err instanceof ApiHttpError && err.statusCode === 401;
+          const message = isUnauthorized
+            ? 'Session expired or unauthorized (HTTP 401). Please sign in again and retry.'
+            : err instanceof Error
               ? err.message
               : 'Upload or extraction failed on backend.';
           onItemUpdate?.(item.localId, {
@@ -428,23 +555,30 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
                 : doc,
             ),
           );
+          if (isUnauthorized) {
+            stoppedForAuth = true;
+            setUploadError(message);
+            break;
+          }
         }
       }
 
-      setNotifications((prev) => [
-        {
-          id: `${Date.now()}-batch`,
-          tone: failed > 0 && succeeded === 0 ? 'error' : failed > 0 ? 'warning' : 'success',
-          title: 'Document Intake Batch Complete',
-          message: `Processed ${succeeded} document(s) successfully${failed > 0 ? `, ${failed} failed` : ''}.`,
-        },
-        ...prev.slice(0, 2),
-      ]);
+      if (!stoppedForAuth) {
+        setNotifications((prev) => [
+          {
+            id: `${Date.now()}-batch`,
+            tone: failed > 0 && succeeded === 0 ? 'error' : failed > 0 ? 'warning' : 'success',
+            title: 'Document Intake Batch Complete',
+            message: `Processed ${succeeded} document(s) successfully${failed > 0 ? `, ${failed} failed` : ''}.`,
+          },
+          ...prev.slice(0, 2),
+        ]);
+      }
 
       uploadLockRef.current = false;
       setIsUploading(false);
     },
-    [],
+    [currentUser],
   );
 
   const removeManagedDoc = useCallback((docId: string) => {
@@ -462,10 +596,13 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
         isCheckingHealth: healthQuery.isFetching,
         recheckHealth,
         currentUser,
+        isAuthenticated: Boolean(currentUser && getAuthToken()),
         isAuthLoading,
         authError,
         retryGuestSession,
+        clearAuthError,
         refreshCurrentUser,
+        startGuestSession,
         signOut,
         activeProjectId,
         setActiveProjectId,

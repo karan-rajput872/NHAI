@@ -5,12 +5,17 @@ import {
   FileText,
   Info,
   Loader2,
+  LogIn,
   RotateCcw,
   Trash2,
   UploadCloud,
   X,
 } from 'lucide-react';
-import type { BatchUploadRequestItem } from '../../context/DprSessionContext';
+import { Link, useLocation } from 'react-router-dom';
+import {
+  useDprSession,
+  type BatchUploadRequestItem,
+} from '../../context/DprSessionContext';
 import {
   formatFileSize,
   getConfiguredMaxUploadSizeMb,
@@ -53,6 +58,14 @@ export function DocumentUploadModal({
   onClose,
   onStartUpload,
 }: DocumentUploadModalProps) {
+  const location = useLocation();
+  const {
+    isAuthenticated,
+    isAuthLoading,
+    authError,
+    currentUser,
+    startGuestSession,
+  } = useDprSession();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [queue, setQueue] = useState<QueuedUploadFile[]>([]);
   const [isDragging, setIsDragging] = useState(false);
@@ -60,6 +73,12 @@ export function DocumentUploadModal({
   const [hasRunBatch, setHasRunBatch] = useState(false);
 
   if (!open) return null;
+
+  const canUploadWithRole =
+    !currentUser ||
+    currentUser.role === 'ENGINEER' ||
+    currentUser.role === 'ADMIN';
+  const uploadAuthBlocked = !isAuthenticated || isAuthLoading || !canUploadWithRole;
 
   const effectiveMaxMb =
     typeof maxUploadSizeMb === 'number' && maxUploadSizeMb > 0
@@ -291,6 +310,61 @@ export function DocumentUploadModal({
         </div>
 
         <div className="flex-1 space-y-4 overflow-y-auto p-6">
+          {!isAuthenticated && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950"
+            >
+              <div className="flex items-start gap-2">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                <div>
+                  <p className="font-semibold">Authentication required</p>
+                  <p className="mt-0.5 text-amber-900">
+                    {isAuthLoading
+                      ? 'Initializing authenticated session...'
+                      : authError ||
+                        'Sign in with your NHAI engineering account (or start an isolated guest workspace) before uploading or retrying DPR PDFs.'}
+                  </p>
+                </div>
+              </div>
+              {!isAuthLoading && (
+                <div className="flex items-center gap-2">
+                  <Link
+                    to="/login"
+                    state={{ from: location.pathname }}
+                    onClick={handleClose}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
+                  >
+                    <LogIn className="h-3.5 w-3.5" />
+                    Sign in
+                  </Link>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void startGuestSession()}
+                  >
+                    Guest Workspace
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {isAuthenticated && currentUser && !canUploadWithRole && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-md border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+              <div>
+                <p className="font-semibold">Upload restricted for role {currentUser.role}</p>
+                <p className="mt-0.5">
+                  Document uploads require an ENGINEER or ADMIN account. Sign out and sign in with an authorized engineering account.
+                </p>
+              </div>
+            </div>
+          )}
+
           <div className="flex items-start gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
             <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-blue-600" />
             <p>
@@ -445,7 +519,7 @@ export function DocumentUploadModal({
                         <Button
                           variant="secondary"
                           size="sm"
-                          disabled={isUploading}
+                          disabled={isUploading || uploadAuthBlocked}
                           onClick={() => void handleRetrySingle(item)}
                           leftIcon={<RotateCcw className="h-3 w-3" />}
                         >
@@ -514,7 +588,7 @@ export function DocumentUploadModal({
               <Button
                 variant="secondary"
                 size="sm"
-                disabled={isUploading}
+                disabled={isUploading || uploadAuthBlocked}
                 onClick={() => void handleRetryAllFailed()}
                 leftIcon={<RotateCcw className="h-3.5 w-3.5" />}
               >
@@ -526,7 +600,7 @@ export function DocumentUploadModal({
               variant="primary"
               size="sm"
               loading={isUploading}
-              disabled={isUploading || validQueuedItems.length === 0}
+              disabled={isUploading || uploadAuthBlocked || validQueuedItems.length === 0}
               onClick={() => void runUploadForItems(validQueuedItems)}
             >
               {isUploading

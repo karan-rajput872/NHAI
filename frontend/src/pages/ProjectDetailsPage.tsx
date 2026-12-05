@@ -29,18 +29,19 @@ import { PROJECT_STATUS_LABELS } from '../types/project';
 export function ProjectDetailsPage() {
   const { id } = useParams<{ id: string }>();
   const projectId = id || 'default';
-  const { backendOnline, processedDocs } = useDprSession();
+  const { backendOnline, currentUser, processedDocs } = useDprSession();
 
   const isSessionWorkspace = projectId === 'default';
 
   const projectQuery = useQuery({
-    queryKey: ['project', projectId],
+    queryKey: ['project', projectId, currentUser?.id ?? 'anon'],
     queryFn: ({ signal }) => getProjectById(projectId, signal),
     retry: false,
     enabled:
       !isSessionWorkspace &&
       PROJECTS_API_AVAILABLE &&
-      backendOnline !== false,
+      Boolean(currentUser) &&
+      backendOnline === true,
   });
 
   const isPendingEndpoint =

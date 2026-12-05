@@ -1,4 +1,5 @@
-import { Menu, RefreshCw } from 'lucide-react';
+import { LogIn, LogOut, Menu, RefreshCw } from 'lucide-react';
+import { Link, useLocation } from 'react-router-dom';
 import { useDprSession } from '../../context/DprSessionContext';
 import { ProjectSelector } from './ProjectSelector';
 
@@ -7,12 +8,15 @@ interface TopbarProps {
 }
 
 export function Topbar({ onOpenMobileMenu }: TopbarProps) {
+  const location = useLocation();
   const {
     apiStatusState,
     health,
     isCheckingHealth,
     recheckHealth,
     currentUser,
+    isAuthenticated,
+    signOut,
   } = useDprSession();
 
   const dotClass =
@@ -88,15 +92,34 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
           </button>
         </div>
 
-        {currentUser && (
+        {isAuthenticated && currentUser ? (
           <div className="flex items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700">
             <span className="max-w-[120px] truncate font-medium text-slate-900">
-              {currentUser.full_name}
+              {currentUser.full_name || currentUser.email}
             </span>
             <span className="hidden rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 sm:inline">
               {currentUser.role}
             </span>
+            <button
+              type="button"
+              onClick={signOut}
+              aria-label="Sign out"
+              title="Sign out"
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-200/70 hover:text-slate-900"
+            >
+              <LogOut className="h-3 w-3" />
+              <span className="hidden sm:inline">Sign out</span>
+            </button>
           </div>
+        ) : (
+          <Link
+            to="/login"
+            state={{ from: location.pathname }}
+            className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100"
+          >
+            <LogIn className="h-3.5 w-3.5" />
+            <span>Sign in</span>
+          </Link>
         )}
       </div>
     </header>
