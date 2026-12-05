@@ -1,5 +1,4 @@
-import { LogIn, LogOut, Menu, RefreshCw } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Menu, RefreshCw } from 'lucide-react';
 import { useDprSession } from '../../context/DprSessionContext';
 import { ProjectSelector } from './ProjectSelector';
 
@@ -14,7 +13,6 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
     isCheckingHealth,
     recheckHealth,
     currentUser,
-    signOut,
   } = useDprSession();
 
   const dotClass =
@@ -90,7 +88,7 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
           </button>
         </div>
 
-        {currentUser ? (
+        {currentUser && (
           <div className="flex items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700">
             <span className="max-w-[120px] truncate font-medium text-slate-900">
               {currentUser.full_name}
@@ -98,24 +96,7 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
             <span className="hidden rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 sm:inline">
               {currentUser.role}
             </span>
-            <button
-              type="button"
-              onClick={signOut}
-              aria-label="Sign out"
-              title="Sign out"
-              className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-            </button>
           </div>
-        ) : (
-          <Link
-            to="/login"
-            className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
-          >
-            <LogIn className="h-3.5 w-3.5" />
-            <span>Sign in</span>
-          </Link>
         )}
       </div>
     </header>

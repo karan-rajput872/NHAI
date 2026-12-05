@@ -32,6 +32,18 @@ export async function loginWithCredentials(
   return data;
 }
 
+export async function createGuestSession(): Promise<TokenResponse> {
+  const data = await requestJson<TokenResponse>(
+    '/auth/guest',
+    {
+      method: 'POST',
+    },
+    'Guest workspace initialization failed',
+  );
+  setAuthToken(data.access_token);
+  return data;
+}
+
 export async function fetchCurrentUser(signal?: AbortSignal): Promise<AuthUser | null> {
   if (!getAuthToken()) {
     return null;

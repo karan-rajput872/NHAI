@@ -10,7 +10,6 @@ import {
   GitCompare,
   Info,
   LayoutDashboard,
-  LogIn,
   ShieldAlert,
   ShieldCheck,
   X,
@@ -120,11 +119,6 @@ export function Sidebar({
     {
       heading: 'System',
       items: [
-        {
-          to: '/login',
-          label: 'Sign In',
-          icon: LogIn,
-        },
         {
           to: '/admin/diagnostics',
           label: 'Admin Diagnostics',

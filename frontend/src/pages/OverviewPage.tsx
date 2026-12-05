@@ -6,7 +6,6 @@ import {
   FolderKanban,
   FolderPlus,
   Layers,
-  LogIn,
   RefreshCw,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -56,6 +55,7 @@ export function OverviewPage() {
     recheckHealth,
     isCheckingHealth,
     currentUser,
+    isAuthLoading,
     activeProjectId,
     processedDocs,
   } = useDprSession();
@@ -81,7 +81,7 @@ export function OverviewPage() {
   const projectBase = `/projects/${activeProjectId}`;
   const workspaceLabel =
     activeProjectId === 'default'
-      ? 'Temporary session'
+      ? 'Guest workspace'
       : `Project ${activeProjectId}`;
 
   const projectColumns: DataTableColumn<ProjectSummary>[] = [
@@ -180,13 +180,13 @@ export function OverviewPage() {
           label="DPR Projects"
           icon={<FolderKanban className="h-3.5 w-3.5 text-slate-500" />}
           value={hasLiveProjects ? projects.length : '—'}
-          hint={currentUser ? 'Persisted workspaces' : 'Sign in to load'}
+          hint={currentUser ? 'Persisted workspaces' : 'Initializing workspace...'}
         />
         <StatCard
           label="Documents"
           icon={<FileText className="h-3.5 w-3.5 text-blue-600" />}
           value={hasLiveProjects ? totalPersistedDocs : processedDocs.length}
-          hint={hasLiveProjects ? 'Project total' : 'Temporary session'}
+          hint={hasLiveProjects ? 'Project total' : 'Guest workspace'}
         />
         <StatCard
           label="Processed Pages"
@@ -197,10 +197,10 @@ export function OverviewPage() {
         <StatCard
           label="Active Workspace"
           icon={<Activity className="h-3.5 w-3.5 text-slate-500" />}
-          value={activeProjectId === 'default' ? 'Session' : activeProjectId}
+          value={activeProjectId === 'default' ? 'Guest' : activeProjectId}
           hint={
             activeProjectId === 'default'
-              ? 'Temporary session'
+              ? 'Guest workspace'
               : 'Selected DPR project'
           }
         />
@@ -238,23 +238,8 @@ export function OverviewPage() {
                 </Button>
               }
             />
-          ) : !currentUser ? (
-            <EmptyState
-              icon={<FolderKanban className="h-5 w-5" />}
-              title="Sign in to view DPR projects"
-              description="Authenticate to create projects, persist uploaded DPRs, and track appraisal status."
-              action={
-                <Link to="/login">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    leftIcon={<LogIn className="h-3.5 w-3.5" />}
-                  >
-                    Sign in
-                  </Button>
-                </Link>
-              }
-            />
+          ) : isAuthLoading || !currentUser ? (
+            <LoadingState label="Initializing guest workspace..." />
           ) : projectsQuery.isLoading ? (
             <LoadingState label="Loading recent DPR projects..." />
           ) : projectsQuery.isError ? (

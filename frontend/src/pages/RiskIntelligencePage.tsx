@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import { AlertTriangle, Download, RefreshCw, ShieldAlert } from 'lucide-react';
 import { PageHeader } from '../components/PageHeader';
 import { Button } from '../components/ui/Button';
@@ -147,13 +147,10 @@ export function RiskIntelligencePage() {
   if (unauthenticated) {
     return (
       <div className="rounded-lg border border-amber-200 bg-amber-50 p-6">
-        <h2 className="text-base font-semibold text-amber-900">Authentication required</h2>
+        <h2 className="text-base font-semibold text-amber-900">Workspace session unavailable</h2>
         <p className="mt-1 text-sm text-amber-800">
-          Please sign in to inspect project risk intelligence, analytics, and executive reports.
+          Your guest workspace session could not be verified for this project. Refresh the page to initialize a fresh guest workspace.
         </p>
-        <Link to="/login" className="mt-3 inline-block text-sm font-medium text-slate-900 underline">
-          Go to Sign in
-        </Link>
       </div>
     );
   }

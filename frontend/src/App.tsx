@@ -6,7 +6,6 @@ import { CrossDocumentComparisonPage } from './pages/CrossDocumentComparisonPage
 import { DocumentUploadPage } from './pages/DocumentUploadPage';
 import { EvidenceInspectorPage } from './pages/EvidenceInspectorPage';
 import { ExtractionExplorerPage } from './pages/ExtractionExplorerPage';
-import { LoginPage } from './pages/LoginPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { ProjectDetailsPage } from './pages/ProjectDetailsPage';
@@ -23,7 +22,7 @@ export function App() {
       <Routes>
         <Route path="/" element={<Navigate to="/dashboard" replace />} />
         <Route element={<AppLayout />}>
-          <Route path="/login" element={<LoginPage />} />
+          <Route path="/login" element={<Navigate to="/dashboard" replace />} />
           <Route path="/dashboard" element={<OverviewPage />} />
           <Route path="/projects" element={<ProjectsPage />} />
           <Route path="/projects/new" element={<ProjectNewPage />} />

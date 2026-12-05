@@ -63,7 +63,7 @@ export function ProjectSelector() {
           onChange={(e) => handleProjectChange(e.target.value)}
           className="max-w-[155px] truncate bg-transparent text-xs font-medium text-slate-800 focus:outline-none sm:max-w-[200px]"
         >
-          <option value="default">Temporary session</option>
+          <option value="default">Guest workspace</option>
           {projects.map((proj) => (
             <option key={proj.project_id} value={proj.project_id}>
               {proj.nh_number} — {proj.name}

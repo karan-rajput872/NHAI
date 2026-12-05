@@ -16,6 +16,7 @@ import {
   type ApiHealthState,
 } from '../services/api';
 import {
+  createGuestSession,
   fetchCurrentUser,
   logout as clearAuthSession,
   type AuthUser,
@@ -104,6 +105,7 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [notifications, setNotifications] = useState<SessionNotification[]>([]);
   const uploadLockRef = useRef(false);
+  const guestInitRef = useRef(false);
 
   const healthQuery = useQuery({
     queryKey: ['backend-health'],
@@ -144,6 +146,7 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
       const user = await fetchCurrentUser();
       setCurrentUser(user);
     } catch {
+      clearAuthSession();
       setCurrentUser(null);
     } finally {
       setIsAuthLoading(false);
@@ -153,12 +156,38 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(() => {
     clearAuthSession();
     setCurrentUser(null);
+    guestInitRef.current = false;
     queryClient.removeQueries({ queryKey: ['projects'] });
   }, [queryClient]);
 
   useEffect(() => {
     void refreshCurrentUser();
   }, [refreshCurrentUser]);
+
+  useEffect(() => {
+    if (
+      backendOnline !== true ||
+      isAuthLoading ||
+      currentUser !== null ||
+      getAuthToken() !== null ||
+      guestInitRef.current
+    ) {
+      return;
+    }
+
+    guestInitRef.current = true;
+    setIsAuthLoading(true);
+    void createGuestSession()
+      .then((res) => {
+        setCurrentUser(res.user);
+      })
+      .catch(() => {
+        setCurrentUser(null);
+      })
+      .finally(() => {
+        setIsAuthLoading(false);
+      });
+  }, [backendOnline, isAuthLoading, currentUser]);
 
   const dismissNotification = useCallback((id: string) => {
     setNotifications((prev) => prev.filter((item) => item.id !== id));
