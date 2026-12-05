@@ -1,15 +1,16 @@
 import {
   API_BASE_URL,
   ApiHttpError,
-  buildAuthHeaders,
+  classifyHttpErrorKind,
+  classifyNetworkOrCorsError,
   clearAuthToken,
+  detectApiConfigurationError,
   extractApiErrorDetail,
   getAuthToken,
-  parseErrorResponse,
-  parseJsonResponse,
   PendingBackendEndpointError,
+  requestJson,
 } from './api';
-import { classifyHttpErrorKind, looksLikeHtmlPayload } from './apiUtils';
+import { looksLikeHtmlPayload } from './apiUtils';
 import type { DocumentProcessResponse, PageText } from '../types/document';
 import type {
   BackendConfig,
@@ -64,6 +65,15 @@ export function processDocumentWithProgress(
   signal?: AbortSignal,
 ): Promise<DocumentProcessResponse> {
   return new Promise((resolve, reject) => {
+    const configError = detectApiConfigurationError(
+      API_BASE_URL,
+      typeof window !== 'undefined' ? window.location.origin : undefined,
+    );
+    if (configError) {
+      reject(new ApiHttpError(configError, 0, 'unconfigured'));
+      return;
+    }
+
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `${API_BASE_URL}/documents/process`);
     const token = getAuthToken();
@@ -98,11 +108,7 @@ export function processDocumentWithProgress(
 
     xhr.onerror = () => {
       signal?.removeEventListener('abort', onAbort);
-      reject(
-        new Error(
-          'Network error while uploading PDF to backend. Verify the FastAPI server is reachable.',
-        ),
-      );
+      void classifyNetworkOrCorsError(API_BASE_URL).then(reject);
     };
 
     xhr.onload = () => {
@@ -114,7 +120,7 @@ export function processDocumentWithProgress(
         if (looksLikeHtmlPayload(xhr.responseText || '', contentType)) {
           reject(
             new ApiHttpError(
-              'Received HTML instead of JSON from the API. Check VITE_API_BASE_URL.',
+              'Received HTML instead of JSON from the API. Verify VITE_API_BASE_URL points to the backend API.',
               xhr.status || 502,
               'invalid_response',
             ),
@@ -125,15 +131,43 @@ export function processDocumentWithProgress(
           const parsed = JSON.parse(xhr.responseText) as DocumentProcessResponse;
           resolve(parsed);
         } catch {
-          reject(new Error('Backend returned malformed JSON response.'));
+          reject(
+            new ApiHttpError(
+              'Backend returned malformed non-JSON response.',
+              xhr.status || 502,
+              'invalid_response',
+            ),
+          );
         }
+        return;
+      }
+
+      if (xhr.status === 401) {
+        clearAuthToken();
+      }
+      const errKind = classifyHttpErrorKind(xhr.status);
+
+      if (looksLikeHtmlPayload(xhr.responseText || '', contentType)) {
+        reject(
+          new ApiHttpError(
+            `${fallback}: Received HTML instead of JSON (verify VITE_API_BASE_URL points to the FastAPI backend).`,
+            xhr.status,
+            'invalid_response',
+          ),
+        );
         return;
       }
 
       if (contentType.includes('application/json')) {
         try {
           const body: unknown = JSON.parse(xhr.responseText);
-          reject(new Error(extractApiErrorDetail(body, fallback)));
+          reject(
+            new ApiHttpError(
+              extractApiErrorDetail(body, fallback),
+              xhr.status,
+              errKind,
+            ),
+          );
           return;
         } catch {
           // Fall through to plain-text handling.
@@ -142,7 +176,11 @@ export function processDocumentWithProgress(
 
       const plainText = (xhr.responseText || '').trim();
       reject(
-        new Error(plainText ? `${fallback}: ${plainText.slice(0, 200)}` : fallback),
+        new ApiHttpError(
+          plainText ? `${fallback}: ${plainText.slice(0, 200)}` : fallback,
+          xhr.status,
+          errKind,
+        ),
       );
     };
 
@@ -163,16 +201,12 @@ export async function getBackendUploadConfig(
   if (!CONFIG_API_AVAILABLE) {
     throw new PendingBackendEndpointError('/config', 501);
   }
-  const response = await fetch(`${API_BASE_URL}/config`, { signal });
-  if (!response.ok) {
-    if ([404, 405, 501].includes(response.status)) {
-      throw new PendingBackendEndpointError('/config', response.status);
-    }
-    throw new Error(
-      await parseErrorResponse(response, 'Failed to fetch upload config'),
-    );
-  }
-  return response.json() as Promise<BackendConfig>;
+  return requestJson<BackendConfig>(
+    '/config',
+    { signal },
+    'Failed to fetch upload config',
+    true,
+  );
 }
 
 /** @pendingBackend Requires GET /api/v1/projects/{project_id}/documents */
@@ -184,24 +218,7 @@ export async function listProjectDocuments(
   if (!PROJECT_DOCUMENTS_API_AVAILABLE) {
     throw new PendingBackendEndpointError(path, 501);
   }
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    headers: buildAuthHeaders(),
-    signal,
-  });
-  if (!response.ok) {
-    if (response.status === 401) {
-      clearAuthToken();
-    }
-    if ([404, 405, 501].includes(response.status)) {
-      throw new PendingBackendEndpointError(path, response.status);
-    }
-    throw new ApiHttpError(
-      await parseErrorResponse(response, 'Failed to list project documents'),
-      response.status,
-      classifyHttpErrorKind(response.status),
-    );
-  }
-  const payload = await parseJsonResponse<{
+  const payload = await requestJson<{
     items?: Array<{
       id: string;
       project_id?: string | null;
@@ -214,7 +231,8 @@ export async function listProjectDocuments(
       processed_at?: string | null;
       uploaded_at: string;
     }>;
-  }>(response);
+  }>(path, { signal }, 'Failed to list project documents', true);
+
   return (payload.items ?? []).map((doc) => ({
     document_id: doc.id,
     project_id: doc.project_id ?? projectId,
@@ -253,26 +271,16 @@ export async function uploadProjectDocumentAsync(
   if (projectId && projectId !== 'default') {
     formData.append('project_id', projectId);
   }
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    method: 'POST',
-    headers: buildAuthHeaders(),
-    body: formData,
-    signal,
-  });
-  if (!response.ok) {
-    if (response.status === 401) {
-      clearAuthToken();
-    }
-    if ([404, 405, 501].includes(response.status)) {
-      throw new PendingBackendEndpointError(path, response.status);
-    }
-    throw new ApiHttpError(
-      await parseErrorResponse(response, 'Failed to upload project document'),
-      response.status,
-      classifyHttpErrorKind(response.status),
-    );
-  }
-  return parseJsonResponse<IngestionJob>(response);
+  return requestJson<IngestionJob>(
+    path,
+    {
+      method: 'POST',
+      body: formData,
+      signal,
+    },
+    'Failed to upload project document',
+    true,
+  );
 }
 
 /** @pendingBackend Requires GET /api/v1/jobs/{job_id} */
@@ -284,16 +292,12 @@ export async function getIngestionJobStatus(
   if (!PROJECT_DOCUMENTS_API_AVAILABLE) {
     throw new PendingBackendEndpointError(path, 501);
   }
-  const response = await fetch(`${API_BASE_URL}${path}`, { signal });
-  if (!response.ok) {
-    if ([404, 405, 501].includes(response.status)) {
-      throw new PendingBackendEndpointError(path, response.status);
-    }
-    throw new Error(
-      await parseErrorResponse(response, 'Failed to check job status'),
-    );
-  }
-  return response.json() as Promise<IngestionJob>;
+  return requestJson<IngestionJob>(
+    path,
+    { signal },
+    'Failed to check job status',
+    true,
+  );
 }
 
 /** @pendingBackend Requires GET /api/v1/documents/{document_id}/pages */
@@ -305,16 +309,12 @@ export async function getDocumentPages(
   if (!DOCUMENT_STREAM_API_AVAILABLE) {
     throw new PendingBackendEndpointError(path, 501);
   }
-  const response = await fetch(`${API_BASE_URL}${path}`, { signal });
-  if (!response.ok) {
-    if ([404, 405, 501].includes(response.status)) {
-      throw new PendingBackendEndpointError(path, response.status);
-    }
-    throw new Error(
-      await parseErrorResponse(response, 'Failed to fetch document pages'),
-    );
-  }
-  return response.json() as Promise<PageText[]>;
+  return requestJson<PageText[]>(
+    path,
+    { signal },
+    'Failed to fetch document pages',
+    true,
+  );
 }
 
 /** @pendingBackend Requires GET /api/v1/documents/{document_id}/file */

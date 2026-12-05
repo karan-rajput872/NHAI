@@ -20,15 +20,12 @@ import {
   Button,
   DataTable,
   EmptyState,
-  ErrorState,
   FilterBar,
   LoadingState,
-  SectionHeader,
   StatCard,
   type DataTableColumn,
 } from '../components/ui';
 import { useDprSession } from '../context/DprSessionContext';
-import { PendingBackendEndpointError } from '../services/api';
 import {
   formatFileSize,
   getBackendUploadConfig,
@@ -49,6 +46,7 @@ export function DocumentUploadPage() {
 
   const {
     backendOnline,
+    currentUser,
     managedDocs,
     selectedManagedDocId,
     setSelectedManagedDocId,
@@ -58,6 +56,7 @@ export function DocumentUploadPage() {
   } = useDprSession();
 
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [showPersistenceInfo, setShowPersistenceInfo] = useState(false);
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | DprVolumeType>(
     'all',
@@ -70,20 +69,21 @@ export function DocumentUploadPage() {
     queryKey: ['backend-config'],
     queryFn: ({ signal }) => getBackendUploadConfig(signal),
     retry: false,
-    enabled: CONFIG_API_AVAILABLE && backendOnline !== false,
+    enabled: CONFIG_API_AVAILABLE && backendOnline === true,
   });
 
   const persistedDocsQuery = useQuery({
-    queryKey: ['project-documents', projectId],
+    queryKey: ['project-documents', projectId, currentUser?.id ?? 'anon'],
     queryFn: ({ signal }) => listProjectDocuments(projectId, signal),
     retry: false,
     enabled:
       PROJECT_DOCUMENTS_API_AVAILABLE &&
+      Boolean(currentUser) &&
       projectId !== 'default' &&
-      backendOnline !== false,
+      backendOnline === true,
   });
 
-  // Merge backend persisted docs (when endpoint exists) with live session docs for this workspace.
+  // Merge backend persisted docs (when signed in to a project) with live session docs.
   const combinedDocuments: ManagedDocument[] = useMemo(() => {
     const backendDocs: ManagedDocument[] = (persistedDocsQuery.data ?? []).map(
       (doc) => ({
@@ -105,7 +105,7 @@ export function DocumentUploadPage() {
               : 'processing',
         uploadProgressPct: 100,
         processingStage: null,
-        processingMessage: `Backend stage: ${doc.status}`,
+        processingMessage: `Backend status: ${doc.status}`,
         errorMessage: null,
         source: 'project_async_api',
       }),
@@ -171,11 +171,14 @@ export function DocumentUploadPage() {
   const columns: DataTableColumn<ManagedDocument>[] = [
     {
       key: 'name',
-      header: 'Document Name',
+      header: 'Filename',
       render: (doc) => (
-        <div className="min-w-0">
+        <div className="min-w-0 max-w-xs sm:max-w-sm">
           <p className="truncate font-medium text-slate-900">
             {doc.documentName}
+          </p>
+          <p className="text-[11px] text-slate-500">
+            {doc.fileType} &middot; {formatFileSize(doc.fileSizeBytes)}
           </p>
           {doc.errorMessage && (
             <p className="mt-0.5 truncate text-xs text-rose-600">
@@ -187,32 +190,28 @@ export function DocumentUploadPage() {
     },
     {
       key: 'category',
-      header: 'Volume / Category',
+      header: 'Category',
       render: (doc) => <DocumentCategoryBadge category={doc.category} short />,
-    },
-    {
-      key: 'size',
-      header: 'Type & Size',
-      render: (doc) => (
-        <span className="font-mono text-xs text-slate-700">
-          {doc.fileType} &middot; {formatFileSize(doc.fileSizeBytes)}
-        </span>
-      ),
     },
     {
       key: 'pages',
       header: 'Pages',
       render: (doc) => (
-        <span className="text-xs text-slate-700">
+        <span className="font-mono text-xs text-slate-700">
           {doc.pageCount !== null ? doc.pageCount : '—'}
         </span>
       ),
     },
     {
       key: 'uploaded',
-      header: 'Uploaded',
+      header: 'Upload Date',
       render: (doc) => (
-        <span className="text-xs text-slate-500">
+        <span className="whitespace-nowrap text-xs text-slate-600">
+          {new Date(doc.uploadedAt).toLocaleDateString(undefined, {
+            month: 'short',
+            day: 'numeric',
+          })}{' '}
+          &middot;{' '}
           {new Date(doc.uploadedAt).toLocaleTimeString([], {
             hour: '2-digit',
             minute: '2-digit',
@@ -259,135 +258,122 @@ export function DocumentUploadPage() {
     },
   ];
 
-  const isPendingDocsEndpoint =
-    !PROJECT_DOCUMENTS_API_AVAILABLE ||
-    persistedDocsQuery.error instanceof PendingBackendEndpointError;
+  const isTempSession = projectId === 'default' || !currentUser;
 
   return (
-    <div className="space-y-6">
-      {/* A. Header Section */}
+    <div className="space-y-4">
+      {/* A. Compact Page Header */}
       <PageHeader
         title="DPR Documents"
-        description={
-          projectId === 'default'
-            ? 'Temporary browser-session workspace for PDF text extraction. Persistent DPR project storage is not yet supported by the backend.'
-            : `All DPR volumes and supporting documents for Project ${projectId} are managed here.`
-        }
-        badgeLabel={
-          projectId === 'default'
-            ? 'Temporary Session · Live PDF API'
-            : 'Live Single-PDF Extraction'
-        }
-        badgeTone="live"
+        description={`Workspace: ${
+          projectId === 'default' ? 'Temporary session' : `Project ${projectId}`
+        }`}
+        badgeLabel={isTempSession ? 'Temporary session' : 'Persisted project'}
+        badgeTone={isTempSession ? 'warning' : 'live'}
         actions={
-          <Button
-            variant="primary"
-            size="md"
-            leftIcon={<FileUp className="h-4 w-4" />}
-            onClick={() => setUploadModalOpen(true)}
-          >
-            Upload Documents
-          </Button>
+          <>
+            <button
+              type="button"
+              onClick={() => setShowPersistenceInfo((prev) => !prev)}
+              aria-expanded={showPersistenceInfo}
+              title="About session vs. project storage"
+              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+            >
+              <Info className="h-3.5 w-3.5 text-slate-500" />
+              <span className="hidden sm:inline">Storage info</span>
+            </button>
+            <Button
+              variant="primary"
+              size="sm"
+              leftIcon={<FileUp className="h-3.5 w-3.5" />}
+              onClick={() => setUploadModalOpen(true)}
+            >
+              Upload Documents
+            </Button>
+          </>
         }
       />
 
-      {/* API Scope Banner */}
-      <div className="flex items-start gap-2.5 rounded-md border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600 shadow-xs">
-        <Info className="mt-0.5 h-4 w-4 shrink-0 text-blue-600" />
-        <p>
-          <strong>Session vs. Project Persistence:</strong> Uploads currently
-          run against the live endpoint{' '}
-          <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-slate-800">
-            POST /api/v1/documents/process
-          </code>{' '}
-          and are kept in <strong>temporary browser session memory</strong>{' '}
-          (cleared on reload). Persistent project volume storage (
-          <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-slate-800">
-            GET/POST /api/v1/projects/{projectId}/documents
-          </code>
-          ), background job polling (
-          <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-slate-800">
-            GET /api/v1/jobs/&#123;job_id&#125;
-          </code>
-          ), and PDF file streaming are not yet supported by the backend.
-        </p>
-      </div>
+      {showPersistenceInfo && (
+        <div className="rounded-md border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-600">
+          {isTempSession
+            ? 'Files uploaded in Temporary session are processed via POST /api/v1/documents/process and kept in browser memory until reload. Sign in and select a DPR project for persisted database storage.'
+            : `Documents uploaded inside Project ${projectId} are stored against your authenticated backend project workspace.`}
+        </div>
+      )}
 
-      {/* B. Document Summary */}
-      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      {/* B. Compact Statistics Row */}
+      <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard
           label="Total Documents"
-          icon={<FileText className="h-4 w-4" />}
+          icon={<FileText className="h-3.5 w-3.5 text-slate-500" />}
           value={summaryCounts.total}
-          hint={
-            PROJECT_DOCUMENTS_API_AVAILABLE
-              ? 'Session + persisted volumes'
-              : 'Temporary session intake (in-memory)'
-          }
         />
         <StatCard
-          label="Successfully Processed"
-          icon={<CheckCircle2 className="h-4 w-4 text-emerald-600" />}
+          label="Processed"
+          icon={<CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />}
           value={summaryCounts.completed}
-          hint="Text extraction completed"
         />
         <StatCard
-          label="Currently Processing"
-          icon={<Clock3 className="h-4 w-4 text-blue-600" />}
+          label="Processing"
+          icon={<Clock3 className="h-3.5 w-3.5 text-blue-600" />}
           value={summaryCounts.processing}
-          hint="Queued, uploading, or processing"
         />
         <StatCard
-          label="Failed Documents"
-          icon={<AlertCircle className="h-4 w-4 text-rose-600" />}
+          label="Failed"
+          icon={<AlertCircle className="h-3.5 w-3.5 text-rose-600" />}
           value={summaryCounts.failed}
-          hint="Upload or extraction failed"
         />
       </section>
 
-      {/* C. Document Categories */}
-      <section className="space-y-2.5">
-        <SectionHeader
-          title="DPR Volume Categories"
-          description="Filter documents by standardized NHAI DPR volume classification."
-        />
-        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-          {DOCUMENT_CATEGORIES.map((cat) => {
-            const isSelected = categoryFilter === cat.id;
-            return (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() =>
-                  setCategoryFilter(isSelected ? 'all' : cat.id)
-                }
-                className={`flex items-center justify-between rounded-lg border px-4 py-3 text-left transition-colors ${
-                  isSelected
-                    ? 'border-blue-500 bg-blue-50/70'
-                    : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
-                }`}
-              >
-                <DocumentCategoryBadge category={cat.id} />
-                <span className="font-mono text-xs font-semibold text-slate-700">
-                  {categoryCounts[cat.id]}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+      {/* C. Compact Category Filter Chips */}
+      <section aria-label="Document categories" className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => setCategoryFilter('all')}
+          className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+            categoryFilter === 'all'
+              ? 'border-blue-600 bg-blue-600 text-white'
+              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          <span>All</span>
+          <span
+            className={`font-mono text-[11px] ${
+              categoryFilter === 'all' ? 'text-blue-100' : 'text-slate-500'
+            }`}
+          >
+            {summaryCounts.total}
+          </span>
+        </button>
+        {DOCUMENT_CATEGORIES.map((cat) => {
+          const isSelected = categoryFilter === cat.id;
+          return (
+            <button
+              key={cat.id}
+              type="button"
+              onClick={() => setCategoryFilter(isSelected ? 'all' : cat.id)}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                isSelected
+                  ? 'border-blue-600 bg-blue-50 text-blue-800'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <span>{cat.label}</span>
+              <span className="font-mono text-[11px] text-slate-500">
+                {categoryCounts[cat.id]}
+              </span>
+            </button>
+          );
+        })}
       </section>
 
-      {/* D. Document List */}
+      {/* D & E. Search, Filters & Document Registry */}
       <section className="space-y-3">
-        <SectionHeader
-          title="Document Intake & Registry"
-          description="Search, filter, and inspect DPR documents processed in this session."
-        />
-
         <FilterBar
           searchValue={search}
           onSearchChange={setSearch}
-          searchPlaceholder="Search by document filename..."
+          searchPlaceholder="Search by filename..."
           showReset={Boolean(
             search || categoryFilter !== 'all' || statusFilter !== 'all',
           )}
@@ -403,7 +389,7 @@ export function DocumentUploadPage() {
             onChange={(e) =>
               setCategoryFilter(e.target.value as 'all' | DprVolumeType)
             }
-            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-700"
+            className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700"
           >
             <option value="all">All Categories</option>
             {DOCUMENT_CATEGORIES.map((cat) => (
@@ -421,7 +407,7 @@ export function DocumentUploadPage() {
                 e.target.value as 'all' | DocumentLifecycleStatus,
               )
             }
-            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-700"
+            className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700"
           >
             <option value="all">All Statuses</option>
             <option value="uploaded">Uploaded</option>
@@ -444,8 +430,8 @@ export function DocumentUploadPage() {
               combinedDocuments.length > 0 ? (
                 <EmptyState
                   icon={<FileText className="h-5 w-5" />}
-                  title="No Matching Documents"
-                  description="No uploaded documents match your search query or selected category/status filters."
+                  title="No matching documents"
+                  description="Adjust your filename search or category/status filters."
                   action={
                     <Button
                       variant="secondary"
@@ -463,8 +449,8 @@ export function DocumentUploadPage() {
               ) : (
                 <EmptyState
                   icon={<FileUp className="h-5 w-5" />}
-                  title="No DPR Documents Uploaded Yet"
-                  description="Select one or more PDF files, assign DPR volume categories, and upload them to inspect extracted text and page references."
+                  title="No DPR documents uploaded"
+                  description="Upload one or more PDF volumes to extract page text and inspect contents."
                   action={
                     <Button
                       variant="primary"
@@ -487,23 +473,6 @@ export function DocumentUploadPage() {
         <DocumentDetailsPanel
           document={selectedDocument}
           onClose={() => setSelectedManagedDocId(null)}
-        />
-      )}
-
-      {/* Pending Backend Contract Status for Project Persistence */}
-      {projectId !== 'default' && !PROJECT_DOCUMENTS_API_AVAILABLE && (
-        <ErrorState
-          title="Persisted Project Volume Storage — Pending Backend API"
-          message="Documents uploaded above are processed live via POST /api/v1/documents/process in browser session memory. Persisted multi-volume project storage and async job polling await backend implementation."
-          isPendingBackend={isPendingDocsEndpoint}
-          requiredEndpoints={[
-            'GET /api/v1/config',
-            'POST /api/v1/projects/{project_id}/documents',
-            'GET /api/v1/projects/{project_id}/documents',
-            'GET /api/v1/jobs/{job_id}',
-            'GET /api/v1/documents/{document_id}/file',
-            'GET /api/v1/documents/{document_id}/pages',
-          ]}
         />
       )}
 

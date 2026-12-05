@@ -1,11 +1,15 @@
 """Stage 6 tests for PDF, DOCX, and Excel engineering review reports."""
 
+import importlib
 import io
 from pathlib import Path
+import sys
+from unittest.mock import patch
 from docx import Document as DocxDocument
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 import pymupdf
+import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -203,5 +207,98 @@ def test_stage6_filters_empty_reports_and_error_responses(tmp_path: Path) -> Non
         wb = load_workbook(io.BytesIO(r_xlsx.content))
         assert wb["Observations"].max_row == 1  # header row only
         wb.close()
+    finally:
+        engine.dispose()
+
+
+def test_app_boot_and_non_missing_exports_work_without_optional_renderer_deps(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """App import/OpenAPI must succeed without eager renderer imports, isolating missing optional deps per format."""
+    # Simulate clean cold import where report renderers & optional libraries are absent from sys.modules
+    blocked_modules = (
+        "app.main",
+        "app.api.routes.reports",
+        "app.reports.report_service",
+        "app.reports.pdf_renderer",
+        "app.reports.docx_renderer",
+        "app.reports.excel_renderer",
+    )
+    saved = {m: sys.modules.get(m) for m in blocked_modules}
+    saved_optional = {
+        pkg: [k for k in sys.modules if k == pkg or k.startswith(f"{pkg}.")]
+        for pkg in ("openpyxl", "reportlab", "docx")
+    }
+
+    try:
+        for mod_name in blocked_modules:
+            sys.modules.pop(mod_name, None)
+        for pkg in ("openpyxl", "reportlab", "docx"):
+            for k in saved_optional[pkg]:
+                monkeypatch.delitem(sys.modules, k, raising=False)
+            monkeypatch.setitem(sys.modules, pkg, None)
+
+        imported_main = importlib.import_module("app.main")
+        assert "app.reports.pdf_renderer" not in sys.modules
+        assert "app.reports.docx_renderer" not in sys.modules
+        assert "app.reports.excel_renderer" not in sys.modules
+
+        openapi_paths = imported_main.app.openapi()["paths"]
+        assert "/api/v1/health" in openapi_paths
+        assert "/api/v1/documents/{document_id}/reports/pdf" in openapi_paths
+        assert "/api/v1/documents/{document_id}/reports/docx" in openapi_paths
+        assert "/api/v1/documents/{document_id}/reports/excel" in openapi_paths
+    finally:
+        monkeypatch.undo()
+        for mod_name in blocked_modules:
+            sys.modules.pop(mod_name, None)
+            if saved[mod_name] is not None:
+                sys.modules[mod_name] = saved[mod_name]
+
+    # Verify per-format isolation: missing openpyxl returns 503 for Excel only while PDF still succeeds
+    client, engine, SessionFactory, _ = _create_isolated_client(tmp_path)
+    try:
+        doc_id = "66666666-6666-6666-6666-666666666666"
+        with SessionFactory() as db:
+            db.add(
+                DocumentRecord(
+                    id=doc_id,
+                    original_filename="lazy_isolation.pdf",
+                    storage_filename=f"{doc_id}.pdf",
+                    document_type="other",
+                    file_size_bytes=512,
+                    mime_type="application/pdf",
+                    page_count=1,
+                    table_count=0,
+                    status="completed",
+                )
+            )
+            db.commit()
+
+        saved_xl = {k: sys.modules.pop(k) for k in list(sys.modules) if k == "openpyxl" or k.startswith("openpyxl.")}
+        sys.modules.pop("app.reports.excel_renderer", None)
+        monkeypatch.setitem(sys.modules, "openpyxl", None)
+        try:
+            excel_res = client.get(f"/api/v1/documents/{doc_id}/reports/excel")
+            assert excel_res.status_code == 503
+            assert "openpyxl" in excel_res.json()["detail"].lower()
+
+            pdf_res = client.get(f"/api/v1/documents/{doc_id}/reports/pdf")
+            assert pdf_res.status_code == 200
+        finally:
+            monkeypatch.undo()
+            sys.modules.pop("app.reports.excel_renderer", None)
+            sys.modules.update(saved_xl)
+
+        # Arbitrary internal import errors inside report_service must not be masked
+        with patch(
+            "app.reports.report_service.importlib.import_module",
+            side_effect=ModuleNotFoundError("No module named 'app.reports.broken_internal'", name="app.reports.broken_internal"),
+        ):
+            from app.reports.report_service import _load_renderer
+
+            with pytest.raises(ModuleNotFoundError, match="broken_internal"):
+                _load_renderer("pdf")
     finally:
         engine.dispose()

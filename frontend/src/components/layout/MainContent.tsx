@@ -7,7 +7,7 @@ interface MainContentProps {
 
 export function MainContent({ children }: MainContentProps) {
   return (
-    <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 p-4 sm:p-6">
+    <main className="mx-auto w-full max-w-7xl min-w-0 flex-1 space-y-4 p-4 sm:p-5">
       <NotificationArea />
       {children}
     </main>

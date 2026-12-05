@@ -28,10 +28,22 @@ def _render_text_image_bytes(
     """Create a crisp synthetic scanned PNG image containing known engineering text."""
     img = Image.new("RGB", size, color="white")
     draw = ImageDraw.Draw(img)
-    try:
-        font = ImageFont.truetype("arial.ttf", 34)
-    except OSError:
-        font = ImageFont.load_default()
+    font = None
+    for font_candidate in (
+        "arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "DejaVuSans.ttf",
+    ):
+        try:
+            font = ImageFont.truetype(font_candidate, 34)
+            break
+        except OSError:
+            continue
+    if font is None:
+        try:
+            font = ImageFont.load_default(size=34)
+        except TypeError:
+            font = ImageFont.load_default()
 
     y = 70
     for line in lines:

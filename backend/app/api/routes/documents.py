@@ -1,6 +1,5 @@
 """Document upload, management, page text, and table extraction endpoints."""
 
-import os
 from pathlib import Path
 from typing import Literal
 from fastapi import (

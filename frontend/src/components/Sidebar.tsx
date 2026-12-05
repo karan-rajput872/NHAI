@@ -1,4 +1,5 @@
 import {
+  Activity,
   CheckSquare,
   ClipboardCheck,
   Database,
@@ -7,7 +8,10 @@ import {
   FileUp,
   FolderKanban,
   GitCompare,
+  Info,
   LayoutDashboard,
+  LogIn,
+  ShieldAlert,
   ShieldCheck,
   X,
 } from 'lucide-react';
@@ -24,7 +28,6 @@ interface NavItem {
   to: string;
   label: string;
   icon: typeof LayoutDashboard;
-  live?: boolean;
   end?: boolean;
 }
 
@@ -49,7 +52,6 @@ export function Sidebar({
           to: '/dashboard',
           label: 'Overview',
           icon: LayoutDashboard,
-          live: true,
           end: true,
         },
         {
@@ -61,13 +63,12 @@ export function Sidebar({
       ],
     },
     {
-      heading: 'Ingestion & Extraction',
+      heading: 'Document Intelligence',
       items: [
         {
           to: `${projectBase}/documents`,
           label: 'Document Upload',
           icon: FileUp,
-          live: true,
         },
         {
           to: `${projectBase}/extraction`,
@@ -77,7 +78,7 @@ export function Sidebar({
       ],
     },
     {
-      heading: 'Validation & Evidence',
+      heading: 'Technical Appraisal',
       items: [
         {
           to: `${projectBase}/findings`,
@@ -97,7 +98,7 @@ export function Sidebar({
       ],
     },
     {
-      heading: 'Decision & Output',
+      heading: 'Decision & Reporting',
       items: [
         {
           to: `${projectBase}/review`,
@@ -112,42 +113,39 @@ export function Sidebar({
         {
           to: `${projectBase}/risks`,
           label: 'Risk Intelligence',
-          icon: ShieldCheck,
-          live: true,
+          icon: ShieldAlert,
         },
       ],
     },
     {
-      heading: 'Operations & Auth',
+      heading: 'System',
       items: [
         {
           to: '/login',
           label: 'Sign In',
-          icon: ShieldCheck,
-          live: true,
+          icon: LogIn,
         },
         {
           to: '/admin/diagnostics',
           label: 'Admin Diagnostics',
-          icon: Database,
-          live: true,
+          icon: Activity,
         },
       ],
     },
   ];
 
   const sidebarContent = (
-    <div className="flex h-full w-64 flex-col border-r border-slate-800 bg-slate-900 text-slate-100">
-      <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
+    <div className="flex h-full w-60 flex-col border-r border-slate-800 bg-slate-900 text-slate-100">
+      <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3.5">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-blue-600 text-white">
-            <ShieldCheck className="h-5 w-5" />
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-blue-600 text-white">
+            <ShieldCheck className="h-4 w-4" />
           </div>
           <div>
             <p className="text-sm font-semibold tracking-wider text-white">
               DPR SENTRY
             </p>
-            <p className="text-xs text-slate-400">NHAI Appraisal Console</p>
+            <p className="text-[11px] text-slate-400">NHAI Appraisal</p>
           </div>
         </div>
 
@@ -157,37 +155,47 @@ export function Sidebar({
           aria-label="Close navigation menu"
           className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-white lg:hidden"
         >
-          <X className="h-5 w-5" />
+          <X className="h-4 w-4" />
         </button>
       </div>
 
-      <div className="border-b border-slate-800 px-4 py-2.5 text-xs">
-        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-          Active Context
-        </p>
+      <div className="border-b border-slate-800 px-4 py-2 text-xs">
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+            Workspace
+          </span>
+          {activeProjectId === 'default' && (
+            <span
+              title="Temporary session keeps processed PDFs in browser memory only. Sign in and select a project for persisted backend storage."
+              className="text-slate-400 hover:text-slate-200"
+            >
+              <Info className="h-3 w-3" />
+            </span>
+          )}
+        </div>
         <NavLink
           to={projectBase}
           onClick={onCloseMobile}
+          title={
+            activeProjectId === 'default'
+              ? 'Temporary session (in-memory only until signed in)'
+              : `Project ${activeProjectId}`
+          }
           className="mt-0.5 block truncate font-medium text-blue-300 hover:text-blue-200"
         >
           {activeProjectId === 'default'
-            ? 'Temporary Session (In-Memory)'
+            ? 'Temporary session'
             : `Project: ${activeProjectId}`}
         </NavLink>
-        {activeProjectId === 'default' && (
-          <p className="mt-0.5 text-[10px] text-slate-400">
-            Not persisted &middot; Projects API pending
-          </p>
-        )}
       </div>
 
       <nav
-        className="flex-1 space-y-5 overflow-y-auto px-3 py-4"
+        className="flex-1 space-y-4 overflow-y-auto px-2.5 py-3"
         aria-label="Primary"
       >
         {navGroups.map((group) => (
           <div key={group.heading}>
-            <p className="mb-1.5 px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            <p className="mb-1 px-2.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
               {group.heading}
             </p>
             <div className="space-y-0.5">
@@ -198,24 +206,18 @@ export function Sidebar({
                     key={item.to}
                     to={item.to}
                     end={item.end}
+                    title={item.label}
                     onClick={onCloseMobile}
                     className={({ isActive }) =>
-                      `flex items-center justify-between gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+                      `flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium transition-colors ${
                         isActive
                           ? 'bg-blue-600 text-white'
                           : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                       }`
                     }
                   >
-                    <span className="flex min-w-0 items-center gap-2.5">
-                      <Icon className="h-4 w-4 shrink-0" />
-                      <span className="truncate">{item.label}</span>
-                    </span>
-                    {!item.live && (
-                      <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-400">
-                        API
-                      </span>
-                    )}
+                    <Icon className="h-4 w-4 shrink-0" />
+                    <span className="truncate">{item.label}</span>
                   </NavLink>
                 );
               })}
@@ -224,12 +226,12 @@ export function Sidebar({
         ))}
       </nav>
 
-      <div className="border-t border-slate-800 px-4 py-3.5 text-xs">
+      <div className="border-t border-slate-800 px-4 py-2.5 text-[11px]">
         <div className="flex items-center justify-between text-slate-400">
-          <span>API Service</span>
+          <span>API Status</span>
           <span className="flex items-center gap-1.5 font-medium text-slate-200">
             <span
-              className={`h-2 w-2 rounded-full ${
+              className={`h-1.5 w-1.5 rounded-full ${
                 backendOnline === true
                   ? 'bg-emerald-400'
                   : backendOnline === false

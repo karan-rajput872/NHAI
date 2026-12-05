@@ -29,7 +29,7 @@ export interface DocumentCategoryMeta {
 export const DOCUMENT_CATEGORIES: DocumentCategoryMeta[] = [
   {
     id: 'main_report',
-    label: 'Main DPR Report',
+    label: 'Main DPR',
     shortLabel: 'Main DPR',
     badgeClasses: 'border-blue-200 bg-blue-50 text-blue-800',
   },
@@ -53,14 +53,14 @@ export const DOCUMENT_CATEGORIES: DocumentCategoryMeta[] = [
   },
   {
     id: 'survey_investigation',
-    label: 'Survey & Investigation Reports',
-    shortLabel: 'Surveys',
+    label: 'Survey & Investigation',
+    shortLabel: 'Survey',
     badgeClasses: 'border-cyan-200 bg-cyan-50 text-cyan-800',
   },
   {
     id: 'annexure',
-    label: 'Supporting Documents / Annexures',
-    shortLabel: 'Annexures',
+    label: 'Supporting Documents',
+    shortLabel: 'Supporting',
     badgeClasses: 'border-slate-300 bg-slate-100 text-slate-700',
   },
 ];

@@ -105,15 +105,15 @@ export function ProjectDetailsPage() {
         }
         description={
           isSessionWorkspace
-            ? 'Temporary in-memory browser workspace for PDF extraction. Persistent DPR projects require backend project APIs.'
+            ? 'In-memory session workspace for PDF extraction. Sign in and select a project for persisted storage.'
             : 'Project overview, corridor metadata, appraisal status, document summary, and module navigation.'
         }
         badgeLabel={
           isSessionWorkspace
-            ? 'Temporary Session (Not Persisted)'
+            ? 'Temporary session'
             : projectQuery.isSuccess
               ? 'Live Integration'
-              : 'Pending Backend API'
+              : 'Project Workspace'
         }
         badgeTone={
           isSessionWorkspace
@@ -323,14 +323,14 @@ export function ProjectDetailsPage() {
 
       {isSessionWorkspace && (
         <EmptyState
-          title="Temporary Session Workspace (Not Persisted)"
-          description="Uploaded PDFs in this workspace remain in browser session memory only and reset on reload. Persistent DPR project management (GET/POST /api/v1/projects) is not yet supported by the backend."
+          title="Temporary session"
+          description="Uploaded PDFs in this workspace remain in browser session memory until reload. Sign in and select a DPR project for persisted storage."
           action={
             <Link
               to="/projects/default/documents"
               className="text-xs font-medium text-blue-600 hover:underline"
             >
-              Open Temporary Document Intake &rarr;
+              Open Document Upload &rarr;
             </Link>
           }
         />
