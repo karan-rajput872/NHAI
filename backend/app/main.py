@@ -23,6 +23,7 @@ from app.api.routes.validation import (
 )
 from app.core.config import get_settings
 from app.core.database import bootstrap_fresh_dev_db_if_empty, init_db
+from app.core.observability import RequestCorrelationMiddleware
 
 
 logger = logging.getLogger(__name__)
@@ -64,6 +65,7 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    application.add_middleware(RequestCorrelationMiddleware)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,

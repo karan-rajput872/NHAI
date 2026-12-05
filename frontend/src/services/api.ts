@@ -15,7 +15,52 @@ import type {
 
 export const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, '') ||
-  'http://127.0.0.1:8000/api/v1';
+  (import.meta.env.PROD ? '/api/v1' : 'http://127.0.0.1:8000/api/v1');
+
+const AUTH_TOKEN_STORAGE_KEY = 'dpr_access_token';
+
+export function getAuthToken(): string | null {
+  try {
+    return window.sessionStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setAuthToken(token: string): void {
+  try {
+    window.sessionStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+  } catch {
+    // Ignore storage quota / SSR errors.
+  }
+}
+
+export function clearAuthToken(): void {
+  try {
+    window.sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+export function buildAuthHeaders(extra?: HeadersInit): Headers {
+  const headers = new Headers(extra);
+  const token = getAuthToken();
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  return headers;
+}
+
+export class ApiHttpError extends Error {
+  readonly statusCode: number;
+
+  constructor(message: string, statusCode: number) {
+    super(message);
+    this.name = 'ApiHttpError';
+    this.statusCode = statusCode;
+  }
+}
 
 interface FastAPIValidationErrorItem {
   msg?: string;
@@ -102,14 +147,20 @@ export async function parseErrorResponse(
   return fallback;
 }
 
-async function requestJson<T>(
+export async function requestJson<T>(
   path: string,
   options: RequestInit = {},
   fallbackError = 'API request failed',
   markMissingAsPending = false,
 ): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${path}`, options);
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    ...options,
+    headers: buildAuthHeaders(options.headers),
+  });
   if (!response.ok) {
+    if (response.status === 401) {
+      clearAuthToken();
+    }
     if (
       markMissingAsPending &&
       (response.status === 404 ||
@@ -118,9 +169,34 @@ async function requestJson<T>(
     ) {
       throw new PendingBackendEndpointError(path, response.status);
     }
-    throw new Error(await parseErrorResponse(response, fallbackError));
+    throw new ApiHttpError(
+      await parseErrorResponse(response, fallbackError),
+      response.status,
+    );
   }
   return response.json() as Promise<T>;
+}
+
+export async function requestBlob(
+  path: string,
+  fallbackError = 'File download failed',
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    method: 'GET',
+    headers: buildAuthHeaders(),
+    signal,
+  });
+  if (!response.ok) {
+    if (response.status === 401) {
+      clearAuthToken();
+    }
+    throw new ApiHttpError(
+      await parseErrorResponse(response, fallbackError),
+      response.status,
+    );
+  }
+  return response.blob();
 }
 
 // ============================================================================

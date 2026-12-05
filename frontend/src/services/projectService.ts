@@ -1,17 +1,19 @@
-import { API_BASE_URL, PendingBackendEndpointError, parseErrorResponse } from './api';
+import {
+  API_BASE_URL,
+  ApiHttpError,
+  PendingBackendEndpointError,
+  buildAuthHeaders,
+  clearAuthToken,
+  parseErrorResponse,
+} from './api';
 import type {
   CreateProjectRequest,
   DPRProject,
   ProjectSummary,
 } from '../types/project';
 
-/**
- * Verified against backend/app/main.py & backend/app/api/routes/:
- * `/api/v1/projects` routes do not exist in the backend yet.
- * Set VITE_ENABLE_PROJECTS_API=true once backend project endpoints are deployed.
- */
 export const PROJECTS_API_AVAILABLE =
-  import.meta.env.VITE_ENABLE_PROJECTS_API === 'true';
+  import.meta.env.VITE_ENABLE_PROJECTS_API !== 'false';
 
 function assertProjectsEndpointAvailable(endpoint: string): void {
   if (!PROJECTS_API_AVAILABLE) {
@@ -26,8 +28,14 @@ async function projectRequestJson<T>(
 ): Promise<T> {
   assertProjectsEndpointAvailable(path);
 
-  const response = await fetch(`${API_BASE_URL}${path}`, options);
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    ...options,
+    headers: buildAuthHeaders(options.headers),
+  });
   if (!response.ok) {
+    if (response.status === 401) {
+      clearAuthToken();
+    }
     if (
       response.status === 404 ||
       response.status === 405 ||
@@ -35,7 +43,10 @@ async function projectRequestJson<T>(
     ) {
       throw new PendingBackendEndpointError(path, response.status);
     }
-    throw new Error(await parseErrorResponse(response, fallbackError));
+    throw new ApiHttpError(
+      await parseErrorResponse(response, fallbackError),
+      response.status,
+    );
   }
 
   return response.json() as Promise<T>;

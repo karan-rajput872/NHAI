@@ -109,6 +109,29 @@ export function Sidebar({
           label: 'Reports & Exports',
           icon: FileOutput,
         },
+        {
+          to: `${projectBase}/risks`,
+          label: 'Risk Intelligence',
+          icon: ShieldCheck,
+          live: true,
+        },
+      ],
+    },
+    {
+      heading: 'Operations & Auth',
+      items: [
+        {
+          to: '/login',
+          label: 'Sign In',
+          icon: ShieldCheck,
+          live: true,
+        },
+        {
+          to: '/admin/diagnostics',
+          label: 'Admin Diagnostics',
+          icon: Database,
+          live: true,
+        },
       ],
     },
   ];

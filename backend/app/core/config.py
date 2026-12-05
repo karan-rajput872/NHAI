@@ -98,6 +98,13 @@ class Settings(BaseSettings):
     jwt_secret_key: str = ""
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = Field(default=30, ge=1, le=1440)
+    require_postgres_in_production: bool = False
+    ai_provider_enabled: bool = False
+    ai_provider_name: str = ""
+    ai_api_key: str = ""
+    rate_limit_auth_per_minute: int = Field(default=30, ge=1, le=1000)
+    trust_proxy_headers: bool = False
+    log_level: str = "INFO"
 
     model_config = SettingsConfigDict(
         env_file=str(ENV_FILE_PATH),
@@ -118,6 +125,10 @@ class Settings(BaseSettings):
                 "Wildcard '*' CORS origin is not permitted when APP_ENV is production."
             )
         if self.is_production:
+            if self.require_postgres_in_production and self.uses_local_sqlite:
+                raise ValueError(
+                    "SQLite is not permitted when APP_ENV is production and REQUIRE_POSTGRES_IN_PRODUCTION is true."
+                )
             secret = self.jwt_secret_key.strip()
             if len(secret) < 32 or secret.lower() in {
                 "changeme",
@@ -127,6 +138,10 @@ class Settings(BaseSettings):
             }:
                 raise ValueError(
                     "JWT_SECRET_KEY must be set to a strong secret (>= 32 characters) when APP_ENV is production."
+                )
+            if self.ai_provider_enabled and not self.ai_api_key.strip():
+                raise ValueError(
+                    "AI_API_KEY must be configured when AI_PROVIDER_ENABLED is true in production."
                 )
         return self
 
