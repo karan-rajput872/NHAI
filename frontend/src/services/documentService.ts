@@ -229,6 +229,14 @@ export async function listProjectDocuments(
   }));
 }
 
+function mapVolumeTypeToBackendDocumentType(volumeType: DprVolumeType): string {
+  if (volumeType === 'main_report') return 'report';
+  if (volumeType === 'survey_investigation' || volumeType === 'annexure') {
+    return 'other';
+  }
+  return volumeType;
+}
+
 export async function uploadProjectDocumentAsync(
   projectId: string,
   file: File,
@@ -241,7 +249,7 @@ export async function uploadProjectDocumentAsync(
   }
   const formData = new FormData();
   formData.append('file', file);
-  formData.append('document_type', volumeType);
+  formData.append('document_type', mapVolumeTypeToBackendDocumentType(volumeType));
   if (projectId && projectId !== 'default') {
     formData.append('project_id', projectId);
   }
