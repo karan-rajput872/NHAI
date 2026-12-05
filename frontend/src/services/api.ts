@@ -18,6 +18,8 @@ import {
   classifyHttpErrorKind,
   classifyNetworkOrCorsError,
   detectApiConfigurationError,
+  extractApiErrorDetail,
+  looksLikeHtmlPayload,
   parseErrorResponse,
   parseJsonResponse,
   resolveApiBaseUrl,
@@ -35,12 +37,22 @@ export {
 } from './apiUtils';
 export type { ApiErrorKind, ApiHealthState } from './apiUtils';
 
+const env = (import.meta as ImportMeta & { env?: Record<string, string | boolean | undefined> }).env;
+
 export const API_BASE_URL = resolveApiBaseUrl(
-  import.meta.env.VITE_API_BASE_URL,
-  import.meta.env.PROD,
+  typeof env?.VITE_API_BASE_URL === 'string' ? env.VITE_API_BASE_URL : undefined,
+  Boolean(env?.PROD),
 );
 
 const AUTH_TOKEN_STORAGE_KEY = 'dpr_access_token';
+const unauthorizedListeners = new Set<() => void>();
+
+export function subscribeToUnauthorized(listener: () => void): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
 
 export function getAuthToken(): string | null {
   try {
@@ -63,6 +75,21 @@ export function clearAuthToken(): void {
     window.sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
   } catch {
     // Ignore storage errors.
+  }
+}
+
+function handleUnauthorizedResponse(cleanPath: string, hadToken: boolean): void {
+  clearAuthToken();
+  const isAuthEndpoint =
+    cleanPath === '/auth/login' || cleanPath === '/auth/guest';
+  if (!isAuthEndpoint || hadToken) {
+    for (const listener of unauthorizedListeners) {
+      try {
+        listener();
+      } catch {
+        // Ignore listener errors.
+      }
+    }
   }
 }
 
@@ -107,6 +134,7 @@ export async function requestJson<T>(
   }
 
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  const hadToken = Boolean(getAuthToken());
   let response: Response;
   try {
     response = await fetch(`${API_BASE_URL}${cleanPath}`, {
@@ -121,7 +149,7 @@ export async function requestJson<T>(
   }
   if (!response.ok) {
     if (response.status === 401) {
-      clearAuthToken();
+      handleUnauthorizedResponse(cleanPath, hadToken);
     }
     if (
       markMissingAsPending &&
@@ -154,6 +182,7 @@ export async function requestBlob(
   }
 
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  const hadToken = Boolean(getAuthToken());
   let response: Response;
   try {
     response = await fetch(`${API_BASE_URL}${cleanPath}`, {
@@ -169,7 +198,7 @@ export async function requestBlob(
   }
   if (!response.ok) {
     if (response.status === 401) {
-      clearAuthToken();
+      handleUnauthorizedResponse(cleanPath, hadToken);
     }
     throw new ApiHttpError(
       await parseErrorResponse(response, fallbackError),
@@ -178,6 +207,166 @@ export async function requestBlob(
     );
   }
   return response.blob();
+}
+
+export interface UploadProgressCallbacks {
+  onUploadProgress?: (pct: number) => void;
+  onUploadTransferComplete?: () => void;
+}
+
+/**
+ * Unified authenticated multipart/form-data upload helper using XHR for
+ * byte-level upload progress while sharing token injection, 401 session
+ * invalidation, and error classification with `requestJson`.
+ */
+export function requestFormDataWithProgress<T>(
+  path: string,
+  formData: FormData,
+  options?: {
+    callbacks?: UploadProgressCallbacks;
+    signal?: AbortSignal;
+    fallbackError?: string;
+    requireAuth?: boolean;
+  },
+): Promise<T> {
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  const fallbackPrefix = options?.fallbackError ?? 'Upload failed';
+  const requireAuth = options?.requireAuth ?? true;
+
+  return new Promise((resolve, reject) => {
+    const configError = detectApiConfigurationError(
+      API_BASE_URL,
+      typeof window !== 'undefined' ? window.location.origin : undefined,
+    );
+    if (configError) {
+      reject(new ApiHttpError(configError, 0, 'unconfigured'));
+      return;
+    }
+
+    const token = getAuthToken();
+    if (requireAuth && !token) {
+      reject(
+        new ApiHttpError(
+          'Authentication credentials were not provided. Please sign in to continue.',
+          401,
+          'unauthorized',
+        ),
+      );
+      return;
+    }
+
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${API_BASE_URL}${cleanPath}`);
+    if (token) {
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    }
+
+    const signal = options?.signal;
+    const onAbort = () => {
+      xhr.abort();
+      reject(new Error('Upload was aborted.'));
+    };
+
+    if (signal) {
+      if (signal.aborted) {
+        reject(new Error('Upload was aborted.'));
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        const pct = Math.min(100, Math.round((event.loaded / event.total) * 100));
+        options?.callbacks?.onUploadProgress?.(pct);
+      }
+    };
+
+    xhr.upload.onload = () => {
+      options?.callbacks?.onUploadProgress?.(100);
+      options?.callbacks?.onUploadTransferComplete?.();
+    };
+
+    xhr.onerror = () => {
+      signal?.removeEventListener('abort', onAbort);
+      void classifyNetworkOrCorsError(API_BASE_URL).then(reject);
+    };
+
+    xhr.onload = () => {
+      signal?.removeEventListener('abort', onAbort);
+      const fallback = `${fallbackPrefix} (HTTP ${xhr.status})`;
+      const contentType = xhr.getResponseHeader('content-type') || '';
+
+      if (xhr.status >= 200 && xhr.status < 300) {
+        if (looksLikeHtmlPayload(xhr.responseText || '', contentType)) {
+          reject(
+            new ApiHttpError(
+              'Received HTML instead of JSON from the API. Verify VITE_API_BASE_URL points to the backend API.',
+              xhr.status || 502,
+              'invalid_response',
+            ),
+          );
+          return;
+        }
+        try {
+          const parsed = JSON.parse(xhr.responseText) as T;
+          resolve(parsed);
+        } catch {
+          reject(
+            new ApiHttpError(
+              'Backend returned malformed non-JSON response.',
+              xhr.status || 502,
+              'invalid_response',
+            ),
+          );
+        }
+        return;
+      }
+
+      if (xhr.status === 401) {
+        handleUnauthorizedResponse(cleanPath, Boolean(token));
+      }
+      const errKind = classifyHttpErrorKind(xhr.status);
+
+      if (looksLikeHtmlPayload(xhr.responseText || '', contentType)) {
+        reject(
+          new ApiHttpError(
+            `${fallback}: Received HTML instead of JSON (verify VITE_API_BASE_URL points to the FastAPI backend).`,
+            xhr.status,
+            'invalid_response',
+          ),
+        );
+        return;
+      }
+
+      if (contentType.includes('application/json')) {
+        try {
+          const body: unknown = JSON.parse(xhr.responseText);
+          reject(
+            new ApiHttpError(
+              extractApiErrorDetail(body, fallback),
+              xhr.status,
+              errKind,
+            ),
+          );
+          return;
+        } catch {
+          // Fall through to plain-text handling.
+        }
+      }
+
+      const plainText = (xhr.responseText || '').trim();
+      reject(
+        new ApiHttpError(
+          plainText ? `${fallback}: ${plainText.slice(0, 200)}` : fallback,
+          xhr.status,
+          errKind,
+        ),
+      );
+    };
+
+    xhr.send(formData);
+  });
 }
 
 // ============================================================================
@@ -196,6 +385,13 @@ export async function processDocument(
   file: File,
   signal?: AbortSignal,
 ): Promise<DocumentProcessResponse> {
+  if (!getAuthToken()) {
+    throw new ApiHttpError(
+      'Authentication credentials were not provided. Please sign in to continue.',
+      401,
+      'unauthorized',
+    );
+  }
   const formData = new FormData();
   formData.append('file', file);
 

@@ -10,6 +10,7 @@ import {
   GitCompare,
   Info,
   LayoutDashboard,
+  LogIn,
   ShieldAlert,
   ShieldCheck,
   X,
@@ -40,7 +41,7 @@ export function Sidebar({
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
-  const { activeProjectId } = useDprSession();
+  const { activeProjectId, isAuthenticated } = useDprSession();
   const projectBase = `/projects/${activeProjectId}`;
 
   const navGroups: NavGroup[] = [
@@ -124,6 +125,15 @@ export function Sidebar({
           label: 'Admin Diagnostics',
           icon: Activity,
         },
+        ...(!isAuthenticated
+          ? [
+              {
+                to: '/login',
+                label: 'Sign In',
+                icon: LogIn,
+              },
+            ]
+          : []),
       ],
     },
   ];

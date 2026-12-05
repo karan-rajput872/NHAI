@@ -1,16 +1,10 @@
 import {
   API_BASE_URL,
-  ApiHttpError,
-  classifyHttpErrorKind,
-  classifyNetworkOrCorsError,
-  clearAuthToken,
-  detectApiConfigurationError,
-  extractApiErrorDetail,
-  getAuthToken,
   PendingBackendEndpointError,
+  requestFormDataWithProgress,
   requestJson,
+  type UploadProgressCallbacks,
 } from './api';
-import { looksLikeHtmlPayload } from './apiUtils';
 import type { DocumentProcessResponse, PageText } from '../types/document';
 import type {
   BackendConfig,
@@ -19,24 +13,28 @@ import type {
   IngestionJob,
 } from '../types/dpr';
 
+const viteEnv = (
+  import.meta as ImportMeta & { env?: Record<string, string | undefined> }
+).env;
+
 /**
  * Verified against backend/app/main.py & backend/app/api/routes/:
  * Only GET /api/v1/health and POST /api/v1/documents/process exist today.
  * Proposed endpoints below remain disabled by default to avoid 404 requests.
  */
 export const CONFIG_API_AVAILABLE =
-  import.meta.env.VITE_ENABLE_CONFIG_API === 'true';
+  viteEnv?.VITE_ENABLE_CONFIG_API === 'true';
 
 export const PROJECT_DOCUMENTS_API_AVAILABLE =
-  import.meta.env.VITE_ENABLE_PROJECT_DOCUMENTS_API !== 'false';
+  viteEnv?.VITE_ENABLE_PROJECT_DOCUMENTS_API !== 'false';
 
 export const DOCUMENT_STREAM_API_AVAILABLE =
-  import.meta.env.VITE_ENABLE_DOCUMENT_STREAM_API === 'true';
+  viteEnv?.VITE_ENABLE_DOCUMENT_STREAM_API === 'true';
 
 export const DEFAULT_MAX_UPLOAD_SIZE_MB = 25;
 
 export function getConfiguredMaxUploadSizeMb(): number {
-  const raw = import.meta.env.VITE_MAX_UPLOAD_SIZE_MB;
+  const raw = viteEnv?.VITE_MAX_UPLOAD_SIZE_MB;
   const parsed = raw ? Number(raw) : NaN;
   return Number.isFinite(parsed) && parsed > 0
     ? parsed
@@ -52,142 +50,28 @@ export function formatFileSize(bytes: number): string {
 }
 
 /**
- * Live backend integration: POST /api/v1/documents/process via XHR
- * so real byte-transfer progress (0-100%) can be observed separately from
- * server-side PyMuPDF processing.
+ * Live backend integration: POST /api/v1/documents/process via the unified
+ * authenticated API client (`requestFormDataWithProgress`) so real
+ * byte-transfer progress (0-100%) and Bearer auth/401 handling share one path.
  */
 export function processDocumentWithProgress(
   file: File,
-  callbacks?: {
-    onUploadProgress?: (pct: number) => void;
-    onUploadTransferComplete?: () => void;
-  },
+  callbacks?: UploadProgressCallbacks,
   signal?: AbortSignal,
 ): Promise<DocumentProcessResponse> {
-  return new Promise((resolve, reject) => {
-    const configError = detectApiConfigurationError(
-      API_BASE_URL,
-      typeof window !== 'undefined' ? window.location.origin : undefined,
-    );
-    if (configError) {
-      reject(new ApiHttpError(configError, 0, 'unconfigured'));
-      return;
-    }
+  const formData = new FormData();
+  formData.append('file', file);
 
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', `${API_BASE_URL}/documents/process`);
-    const token = getAuthToken();
-    if (token) {
-      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-    }
-
-    const onAbort = () => {
-      xhr.abort();
-      reject(new Error('Upload was aborted.'));
-    };
-
-    if (signal) {
-      if (signal.aborted) {
-        reject(new Error('Upload was aborted.'));
-        return;
-      }
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && event.total > 0) {
-        const pct = Math.min(100, Math.round((event.loaded / event.total) * 100));
-        callbacks?.onUploadProgress?.(pct);
-      }
-    };
-
-    xhr.upload.onload = () => {
-      callbacks?.onUploadProgress?.(100);
-      callbacks?.onUploadTransferComplete?.();
-    };
-
-    xhr.onerror = () => {
-      signal?.removeEventListener('abort', onAbort);
-      void classifyNetworkOrCorsError(API_BASE_URL).then(reject);
-    };
-
-    xhr.onload = () => {
-      signal?.removeEventListener('abort', onAbort);
-      const fallback = `Document processing failed (HTTP ${xhr.status})`;
-      const contentType = xhr.getResponseHeader('content-type') || '';
-
-      if (xhr.status >= 200 && xhr.status < 300) {
-        if (looksLikeHtmlPayload(xhr.responseText || '', contentType)) {
-          reject(
-            new ApiHttpError(
-              'Received HTML instead of JSON from the API. Verify VITE_API_BASE_URL points to the backend API.',
-              xhr.status || 502,
-              'invalid_response',
-            ),
-          );
-          return;
-        }
-        try {
-          const parsed = JSON.parse(xhr.responseText) as DocumentProcessResponse;
-          resolve(parsed);
-        } catch {
-          reject(
-            new ApiHttpError(
-              'Backend returned malformed non-JSON response.',
-              xhr.status || 502,
-              'invalid_response',
-            ),
-          );
-        }
-        return;
-      }
-
-      if (xhr.status === 401) {
-        clearAuthToken();
-      }
-      const errKind = classifyHttpErrorKind(xhr.status);
-
-      if (looksLikeHtmlPayload(xhr.responseText || '', contentType)) {
-        reject(
-          new ApiHttpError(
-            `${fallback}: Received HTML instead of JSON (verify VITE_API_BASE_URL points to the FastAPI backend).`,
-            xhr.status,
-            'invalid_response',
-          ),
-        );
-        return;
-      }
-
-      if (contentType.includes('application/json')) {
-        try {
-          const body: unknown = JSON.parse(xhr.responseText);
-          reject(
-            new ApiHttpError(
-              extractApiErrorDetail(body, fallback),
-              xhr.status,
-              errKind,
-            ),
-          );
-          return;
-        } catch {
-          // Fall through to plain-text handling.
-        }
-      }
-
-      const plainText = (xhr.responseText || '').trim();
-      reject(
-        new ApiHttpError(
-          plainText ? `${fallback}: ${plainText.slice(0, 200)}` : fallback,
-          xhr.status,
-          errKind,
-        ),
-      );
-    };
-
-    const formData = new FormData();
-    formData.append('file', file);
-    xhr.send(formData);
-  });
+  return requestFormDataWithProgress<DocumentProcessResponse>(
+    '/documents/process',
+    formData,
+    {
+      callbacks,
+      signal,
+      fallbackError: 'Document processing failed',
+      requireAuth: true,
+    },
+  );
 }
 
 // ============================================================================

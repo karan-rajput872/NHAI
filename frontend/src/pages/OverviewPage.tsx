@@ -56,6 +56,8 @@ export function OverviewPage() {
     isCheckingHealth,
     currentUser,
     isAuthLoading,
+    authError,
+    startGuestSession,
     activeProjectId,
     processedDocs,
   } = useDprSession();
@@ -238,8 +240,33 @@ export function OverviewPage() {
                 </Button>
               }
             />
-          ) : isAuthLoading || !currentUser ? (
-            <LoadingState label="Initializing guest workspace..." />
+          ) : isAuthLoading ? (
+            <LoadingState label="Initializing workspace session..." />
+          ) : !currentUser ? (
+            <EmptyState
+              icon={<FolderKanban className="h-5 w-5" />}
+              title="Authentication required"
+              description={
+                authError ||
+                'Sign in with your NHAI engineering account or start an isolated guest workspace to load persisted DPR projects.'
+              }
+              action={
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <Link to="/login" state={{ from: '/dashboard' }}>
+                    <Button variant="primary" size="sm">
+                      Sign in
+                    </Button>
+                  </Link>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void startGuestSession()}
+                  >
+                    Start Guest Workspace
+                  </Button>
+                </div>
+              }
+            />
           ) : projectsQuery.isLoading ? (
             <LoadingState label="Loading recent DPR projects..." />
           ) : projectsQuery.isError ? (
