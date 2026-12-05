@@ -1,4 +1,5 @@
-import { Menu, RefreshCw } from 'lucide-react';
+import { LogIn, LogOut, Menu, RefreshCw } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { useDprSession } from '../../context/DprSessionContext';
 import { Button } from '../ui/Button';
 import { StatusBadge } from '../ui/StatusBadge';
@@ -9,8 +10,38 @@ interface TopbarProps {
 }
 
 export function Topbar({ onOpenMobileMenu }: TopbarProps) {
-  const { backendOnline, health, isCheckingHealth, recheckHealth } =
-    useDprSession();
+  const {
+    apiStatusState,
+    health,
+    isCheckingHealth,
+    recheckHealth,
+    currentUser,
+    signOut,
+  } = useDprSession();
+
+  const statusTone =
+    apiStatusState === 'healthy'
+      ? 'connected'
+      : apiStatusState === 'checking' ||
+          apiStatusState === 'unauthorized' ||
+          apiStatusState === 'not_ready'
+        ? 'warning'
+        : 'offline';
+
+  const statusLabel =
+    apiStatusState === 'healthy'
+      ? `API ${health?.version ?? 'Online'}`
+      : apiStatusState === 'checking'
+        ? 'Checking API'
+        : apiStatusState === 'unauthorized'
+          ? 'API Auth Required'
+          : apiStatusState === 'not_ready'
+            ? 'API Not Ready'
+            : apiStatusState === 'invalid_response'
+              ? 'API Invalid Response'
+              : apiStatusState === 'server_error'
+                ? 'API Server Error'
+                : 'API Offline';
 
   return (
     <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-6">
@@ -45,20 +76,8 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
 
         <StatusBadge
           showDot
-          tone={
-            backendOnline === true
-              ? 'connected'
-              : backendOnline === false
-                ? 'offline'
-                : 'warning'
-          }
-          label={
-            backendOnline === true
-              ? `API ${health?.version ?? 'Online'}`
-              : backendOnline === false
-                ? 'API Offline'
-                : 'Checking API'
-          }
+          tone={statusTone}
+          label={statusLabel}
         />
 
         <Button
@@ -70,6 +89,36 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
         >
           {isCheckingHealth ? 'Checking...' : 'Check Health'}
         </Button>
+
+        {currentUser ? (
+          <div className="flex items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700">
+            <span className="font-medium text-slate-900">
+              {currentUser.full_name}
+            </span>
+            <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+              {currentUser.role}
+            </span>
+            <button
+              type="button"
+              onClick={signOut}
+              aria-label="Sign out"
+              className="ml-1 inline-flex items-center gap-1 text-slate-600 hover:text-slate-900"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>Sign out</span>
+            </button>
+          </div>
+        ) : (
+          <Link to="/login">
+            <Button
+              variant="primary"
+              size="sm"
+              leftIcon={<LogIn className="h-3.5 w-3.5" />}
+            >
+              Sign in
+            </Button>
+          </Link>
+        )}
       </div>
     </header>
   );

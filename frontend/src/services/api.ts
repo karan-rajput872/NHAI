@@ -13,9 +13,27 @@ import type {
   ValidationFinding,
 } from '../types/dpr';
 
-export const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, '') ||
-  (import.meta.env.PROD ? '/api/v1' : 'http://127.0.0.1:8000/api/v1');
+import {
+  ApiHttpError,
+  classifyHttpErrorKind,
+  parseErrorResponse,
+  parseJsonResponse,
+  resolveApiBaseUrl,
+} from './apiUtils';
+export {
+  ApiHttpError,
+  classifyApiHealthState,
+  extractApiErrorDetail,
+  parseErrorResponse,
+  parseJsonResponse,
+  resolveApiBaseUrl,
+} from './apiUtils';
+export type { ApiErrorKind, ApiHealthState } from './apiUtils';
+
+export const API_BASE_URL = resolveApiBaseUrl(
+  import.meta.env.VITE_API_BASE_URL,
+  import.meta.env.PROD,
+);
 
 const AUTH_TOKEN_STORAGE_KEY = 'dpr_access_token';
 
@@ -52,21 +70,6 @@ export function buildAuthHeaders(extra?: HeadersInit): Headers {
   return headers;
 }
 
-export class ApiHttpError extends Error {
-  readonly statusCode: number;
-
-  constructor(message: string, statusCode: number) {
-    super(message);
-    this.name = 'ApiHttpError';
-    this.statusCode = statusCode;
-  }
-}
-
-interface FastAPIValidationErrorItem {
-  msg?: string;
-  loc?: Array<string | number>;
-}
-
 /**
  * Thrown when a planned backend endpoint is not yet implemented (404/405/501).
  */
@@ -84,79 +87,29 @@ export class PendingBackendEndpointError extends Error {
   }
 }
 
-/**
- * Extract a human-readable error message from FastAPI string or 422 array `detail` payloads.
- */
-export function extractApiErrorDetail(
-  payload: unknown,
-  fallbackMessage: string,
-): string {
-  if (!payload || typeof payload !== 'object') {
-    return fallbackMessage;
-  }
-
-  const record = payload as { detail?: unknown; message?: unknown };
-  if (typeof record.detail === 'string' && record.detail.trim()) {
-    return record.detail;
-  }
-
-  if (Array.isArray(record.detail) && record.detail.length > 0) {
-    const messages = record.detail
-      .map((item) => {
-        if (typeof item === 'string') return item;
-        if (item && typeof item === 'object') {
-          const err = item as FastAPIValidationErrorItem;
-          const loc = Array.isArray(err.loc) ? err.loc.join('.') : '';
-          if (err.msg && loc) return `${loc}: ${err.msg}`;
-          if (err.msg) return err.msg;
-        }
-        return null;
-      })
-      .filter((msg): msg is string => Boolean(msg));
-
-    if (messages.length > 0) {
-      return messages.join('; ');
-    }
-  }
-
-  if (typeof record.message === 'string' && record.message.trim()) {
-    return record.message;
-  }
-
-  return fallbackMessage;
-}
-
-export async function parseErrorResponse(
-  response: Response,
-  fallbackPrefix: string,
-): Promise<string> {
-  const fallback = `${fallbackPrefix} (HTTP ${response.status})`;
-  try {
-    const contentType = response.headers.get('content-type') || '';
-    if (contentType.includes('application/json')) {
-      const body: unknown = await response.json();
-      return extractApiErrorDetail(body, fallback);
-    }
-    const text = (await response.text()).trim();
-    if (text) {
-      return `${fallback}: ${text.slice(0, 200)}`;
-    }
-  } catch {
-    // Keep fallback message when body parsing fails.
-  }
-  return fallback;
-}
-
 export async function requestJson<T>(
   path: string,
   options: RequestInit = {},
   fallbackError = 'API request failed',
   markMissingAsPending = false,
 ): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    ...options,
-    headers: buildAuthHeaders(options.headers),
-  });
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${cleanPath}`, {
+      ...options,
+      headers: buildAuthHeaders(options.headers),
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
+    throw new ApiHttpError(
+      'Backend API is unreachable. Verify network connectivity and VITE_API_BASE_URL.',
+      0,
+      'unreachable',
+    );
+  }
   if (!response.ok) {
     if (response.status === 401) {
       clearAuthToken();
@@ -167,14 +120,15 @@ export async function requestJson<T>(
         response.status === 405 ||
         response.status === 501)
     ) {
-      throw new PendingBackendEndpointError(path, response.status);
+      throw new PendingBackendEndpointError(cleanPath, response.status);
     }
     throw new ApiHttpError(
       await parseErrorResponse(response, fallbackError),
       response.status,
+      classifyHttpErrorKind(response.status),
     );
   }
-  return response.json() as Promise<T>;
+  return parseJsonResponse<T>(response);
 }
 
 export async function requestBlob(

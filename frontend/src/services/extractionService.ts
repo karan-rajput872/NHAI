@@ -1,8 +1,13 @@
 import {
   API_BASE_URL,
+  ApiHttpError,
+  buildAuthHeaders,
+  clearAuthToken,
   parseErrorResponse,
+  parseJsonResponse,
   PendingBackendEndpointError,
 } from './api';
+import { classifyHttpErrorKind } from './apiUtils';
 import type { ExtractionRecord } from '../types/extraction';
 
 /**
@@ -26,18 +31,26 @@ export async function getProjectExtraction(
     throw new PendingBackendEndpointError(path, 501);
   }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, { signal });
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    headers: buildAuthHeaders(),
+    signal,
+  });
   if (!response.ok) {
+    if (response.status === 401) {
+      clearAuthToken();
+    }
     if ([404, 405, 501].includes(response.status)) {
       throw new PendingBackendEndpointError(path, response.status);
     }
-    throw new Error(
+    throw new ApiHttpError(
       await parseErrorResponse(
         response,
         'Failed to fetch extracted engineering parameters',
       ),
+      response.status,
+      classifyHttpErrorKind(response.status),
     );
   }
 
-  return response.json() as Promise<ExtractionRecord>;
+  return parseJsonResponse<ExtractionRecord>(response);
 }

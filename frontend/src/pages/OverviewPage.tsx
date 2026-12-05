@@ -51,16 +51,27 @@ function statusTone(status: ProjectStatus) {
 }
 
 export function OverviewPage() {
-  const { backendOnline, activeProjectId, processedDocs } = useDprSession();
+  const {
+    backendOnline,
+    apiStatusState,
+    healthError,
+    currentUser,
+    activeProjectId,
+    processedDocs,
+  } = useDprSession();
 
   const projectsQuery = useQuery({
-    queryKey: ['projects'],
+    queryKey: ['projects', currentUser?.id ?? 'anon'],
     queryFn: ({ signal }) => listProjects(signal),
     retry: false,
-    enabled: PROJECTS_API_AVAILABLE && backendOnline !== false,
+    enabled: PROJECTS_API_AVAILABLE && Boolean(currentUser) && backendOnline === true,
   });
 
   const projects = projectsQuery.data ?? [];
+  const totalPersistedDocs = projects.reduce(
+    (sum, proj) => sum + (proj.document_count ?? 0),
+    0,
+  );
   const totalPagesProcessed = processedDocs.reduce(
     (sum, doc) => sum + doc.page_count,
     0,
@@ -69,7 +80,9 @@ export function OverviewPage() {
   const projectBase = `/projects/${activeProjectId}`;
   const contextLabel =
     activeProjectId === 'default'
-      ? 'Temporary Session Workspace (In-Memory — not persisted)'
+      ? currentUser
+        ? 'All Persisted DPR Projects'
+        : 'Sign in required for persisted project workspace'
       : `Project: ${activeProjectId}`;
 
   const projectColumns: DataTableColumn<ProjectSummary>[] = [
@@ -172,30 +185,66 @@ export function OverviewPage() {
         }
       />
 
+      {!currentUser && apiStatusState === 'healthy' && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900">
+          <div>
+            <strong>Backend Connected ({contextLabel}):</strong> Sign in to
+            create projects, persist uploaded DPRs, and run engineering
+            validations.
+          </div>
+          <Link
+            to="/login"
+            className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+          >
+            Sign in
+          </Link>
+        </div>
+      )}
+
+      {healthError && apiStatusState !== 'healthy' && (
+        <div
+          role="alert"
+          className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+        >
+          <strong>API Status ({apiStatusState}):</strong> {healthError}
+        </div>
+      )}
+
       {/* KPI Cards */}
       <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
           label="Total DPR Projects"
           icon={<FolderKanban className="h-4 w-4" />}
-          value={PROJECTS_API_AVAILABLE ? projects.length : '—'}
+          value={currentUser ? projects.length : '—'}
           hint={
-            PROJECTS_API_AVAILABLE
-              ? 'Registered in backend registry'
-              : 'Requires GET /api/v1/projects'
+            currentUser
+              ? 'Persisted in backend database'
+              : 'Sign in required to load projects'
           }
           badge={
-            !PROJECTS_API_AVAILABLE ? (
-              <StatusBadge tone="pending" label="Pending API" />
-            ) : undefined
+            currentUser ? (
+              <StatusBadge tone="live" label="Persisted" />
+            ) : (
+              <StatusBadge tone="warning" label="Auth Required" />
+            )
           }
         />
 
         <StatCard
           label="Total Documents"
           icon={<FileText className="h-4 w-4" />}
-          value={processedDocs.length}
-          hint="Temporary session only (not persisted)"
-          badge={<StatusBadge tone="live" label="In-Memory" />}
+          value={currentUser ? totalPersistedDocs : processedDocs.length}
+          hint={
+            currentUser
+              ? 'Associated with persisted projects'
+              : 'Session preview only until signed in'
+          }
+          badge={
+            <StatusBadge
+              tone={currentUser ? 'live' : 'warning'}
+              label={currentUser ? 'Persisted' : 'Session'}
+            />
+          }
         />
 
         <StatCard
@@ -207,11 +256,11 @@ export function OverviewPage() {
         />
 
         <StatCard
-          label="Pending Validation Findings"
+          label="Validation & Risk Console"
           icon={<ShieldAlert className="h-4 w-4" />}
-          value="—"
-          hint="Requires validation engine API"
-          badge={<StatusBadge tone="pending" label="Pending API" />}
+          value={activeProjectId !== 'default' ? 'Ready' : 'Select Project'}
+          hint="Select a project to inspect findings & risks"
+          badge={<StatusBadge tone="live" label="Available" />}
         />
       </section>
 

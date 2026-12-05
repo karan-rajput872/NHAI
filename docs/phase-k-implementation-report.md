@@ -2,28 +2,25 @@
 
 **Status:** PHASE K ACCEPTED WITH DOCUMENTED LIMITATIONS
 
-## 1. Delivered Changes
+## 1. Summary of Implemented Changes (K1–K12)
 
-### Backend Configuration & Database Readiness
-- `backend/app/core/config.py`: Added `require_postgres_in_production`, `ai_provider_enabled`, `ai_provider_name`, `ai_api_key`, `rate_limit_auth_per_minute`, `trust_proxy_headers`, and `log_level`, plus fail-fast production validators.
-- `backend/app/core/config_check.py`: Non-mutating CLI configuration validator (`python -m app.core.config_check`) masking secrets and separating blocking errors from warnings.
-- `backend/app/core/db_backup.py`: Operator-controlled SQLite online backup (`create_sqlite_backup`) and checksum/schema-verified restore (`restore_sqlite_backup`), with explicit `UnsupportedDatabaseBackupError` + `pg_dump`/`pg_restore` guidance for PostgreSQL.
-- `backend/.env.example`: Documented Phase K environment variables with safe non-secret examples.
+### Backend Infrastructure, Security & Reliability
+- `backend/app/core/config.py` & `backend/app/core/config_check.py`: Added `require_postgres_in_production`, `ai_provider_enabled`, `ai_provider_name`, `ai_api_key`, `rate_limit_auth_per_minute`, `trust_proxy_headers`, `log_level`; added non-mutating `python -m app.core.config_check` CLI with secret masking.
+- `backend/app/core/db_backup.py`: Safe SQLite online backup (`create_sqlite_backup`) and SHA-256 + `alembic_version` verified restore (`restore_sqlite_backup`), plus `UnsupportedDatabaseBackupError` with `pg_dump`/`pg_restore` instructions for PostgreSQL.
+- `backend/app/services/storage_journal.py`: Durable pre-operation quarantine journal (`INTENT_QUARANTINE`), idempotent restart recovery (`recover_pending_journal_entries` skipping malformed/incomplete entries safely), and `.locks/*.lock` cross-process lock markers.
+- `backend/app/core/rate_limit.py` & `backend/app/api/routes/auth.py`: Process-local `SlidingWindowRateLimiter` on `POST /api/v1/auth/login` (`429 Too Many Requests`, proxy-header safe by default).
+- `backend/app/core/observability.py` & `backend/app/main.py`: `RequestCorrelationMiddleware` (`X-Request-ID` validation/generation + secret-free structured JSON access logs) and global `@application.exception_handler(Exception)` returning safe `500` JSON with `request_id` (no raw stack traces or secret leakage).
+- `backend/app/api/routes/health.py`: Separated `/api/v1/health`, `/api/v1/health/live`, `/api/v1/health/ready`, and ADMIN-only `/api/v1/admin/diagnostics`, explicitly reporting `persistent_storage_configured` and ephemeral/SQLite warnings.
 
-### Storage Reliability, Security & Observability
-- `backend/app/services/storage_journal.py`: Durable pre-operation quarantine journal (`record_quarantine_intent`, `complete_quarantine_journal`, idempotent `recover_pending_journal_entries`) and cross-process file lock markers (`acquire_cross_process_storage_lock`, `list_cross_process_active_files`).
-- `backend/app/core/rate_limit.py` & `backend/app/api/routes/auth.py`: Configurable sliding-window rate limiter on `POST /api/v1/auth/login` (`429 Too Many Requests`, proxy-header safe by default).
-- `backend/app/core/observability.py` & `backend/app/main.py`: `RequestCorrelationMiddleware` validating/generating `X-Request-ID` and emitting secret-free structured JSON access logs.
-- `backend/app/api/routes/health.py`: Separated `/api/v1/health` (legacy DB probe), `/api/v1/health/live` (liveness), `/api/v1/health/ready` (readiness), and `GET /api/v1/admin/diagnostics` (ADMIN-only secret-free operational diagnostics).
+### Frontend Production & API Contract Fixes (K10)
+- `frontend/src/services/apiUtils.ts` & `frontend/src/services/api.ts`:
+  - `resolveApiBaseUrl()` normalizes trailing slashes and `/api/v1` suffix cleanly.
+  - `parseJsonResponse()` and `parseErrorResponse()` detect HTML (`<!doctype` / `text/html`) before `JSON.parse`, preventing raw `SyntaxError: Unexpected token '<'` on Vercel SPA rewrites or Render proxy HTML pages.
+  - `classifyApiHealthState()` distinguishes `'checking'`, `'healthy'`, `'unauthorized'` (`401` != offline), `'not_ready'` (`503`), `'invalid_response'`, `'server_error'`, and `'unreachable'`.
+- `frontend/src/context/DprSessionContext.tsx` & `frontend/src/components/layout/Topbar.tsx`: Exposed `apiStatusState` and accurate status labels (`API Online`, `API Auth Required`, `API Not Ready`, `API Invalid Response`, `API Server Error`, `API Offline`).
+- `frontend/src/services/extractionService.ts`: Attached `buildAuthHeaders()` and `parseJsonResponse()`.
+- `frontend/.env.example`: Documented `VITE_API_BASE_URL` for both local dev and Render production.
 
-### Frontend Integration
-- `frontend/src/services/api.ts`: Environment-aware `API_BASE_URL` (no hardcoded `127.0.0.1` in production), `sessionStorage` JWT token management, `buildAuthHeaders`, `ApiHttpError`, and `requestBlob` for report downloads.
-- `frontend/src/services/projectService.ts`: Enabled live `/projects` integration by default with centralized auth headers.
-- `frontend/src/services/authService.ts` & `frontend/src/pages/LoginPage.tsx`: JWT login and `/auth/me` profile support.
-- `frontend/src/services/riskService.ts` & `frontend/src/pages/RiskIntelligencePage.tsx`: Connected Phase J risk register, assessment, correlation, human override, lifecycle resolution, analytics, bottlenecks, trends, and JSON/XLSX/PDF exports.
-- `frontend/src/pages/AdminDiagnosticsPage.tsx`: Connected `GET /api/v1/admin/diagnostics` with ADMIN-only permission handling.
-- Updated `frontend/src/App.tsx` and `frontend/src/components/Sidebar.tsx`.
-
-### CI & Deployment Artifacts
-- `.github/workflows/ci.yml`: Automated backend pytest + Alembic head check + frontend `npm ci` + `tsc -b && vite build`.
-- `backend/Dockerfile`: Python 3.11 FastAPI container recipe (prepared, not built/deployed).
+### CI & Docker
+- `.github/workflows/ci.yml`: Backend pytest + Alembic head + frontend `npm ci` + `tsc -b && vite build`.
+- `backend/Dockerfile` & `backend/.dockerignore`: Added `HEALTHCHECK` targeting `/api/v1/health/live` and excluded `.venv/`, `data/`, `.env`, `tests/`, and `direct_uvicorn_test.py`.

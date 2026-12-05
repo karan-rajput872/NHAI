@@ -102,6 +102,12 @@ def readiness_probe(
         get_explanation_provider() is not None
     )
 
+    warnings: list[str] = []
+    if settings.is_production and settings.uses_relative_upload_dir:
+        warnings.append("Permanent upload storage uses a relative path; configure a persistent volume.")
+    if settings.is_production and settings.uses_local_sqlite:
+        warnings.append("Production is using local SQLite; configure external PostgreSQL for durability.")
+
     ready = db_ok and storage_ok
     payload = {
         "status": "ready" if ready else "not_ready",
@@ -112,11 +118,13 @@ def readiness_probe(
         "dependencies": {
             "database": "connected" if db_ok else "unavailable",
             "storage": "available" if storage_ok else "unavailable",
+            "persistent_storage_configured": not settings.uses_relative_upload_dir,
         },
         "optional_capabilities": {
             "ocr": "available" if ocr_status.available else "unavailable",
             "ai_provider": "configured" if ai_configured else "deterministic_fallback",
         },
+        "warnings": warnings,
     }
     return JSONResponse(
         status_code=status.HTTP_200_OK if ready else status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -162,6 +170,12 @@ def admin_diagnostics(
     ai_hook = get_explanation_provider() is not None
     ai_configured = bool(settings.ai_provider_enabled and settings.ai_api_key.strip()) or ai_hook
 
+    diag_warnings: list[str] = []
+    if settings.uses_relative_upload_dir:
+        diag_warnings.append("UPLOAD_STORAGE_DIR is relative; mount a persistent disk for permanent document storage.")
+    if settings.is_production and settings.uses_local_sqlite:
+        diag_warnings.append("SQLite active in production; external PostgreSQL is recommended.")
+
     return {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "application": {
@@ -182,6 +196,7 @@ def admin_diagnostics(
         "storage": {
             "upload_dir_available": settings.resolved_upload_dir.exists(),
             "quarantine_dir_available": settings.resolved_quarantine_dir.exists(),
+            "persistent_storage_configured": not settings.uses_relative_upload_dir,
             "cleanup_enabled": settings.storage_cleanup_enabled,
             "active_quarantined_items": quarantine_count,
         },
@@ -196,4 +211,5 @@ def admin_diagnostics(
                 "mode": "external_provider" if ai_configured else "deterministic_fallback",
             },
         },
+        "warnings": diag_warnings,
     }

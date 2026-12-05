@@ -1,9 +1,15 @@
 import {
   API_BASE_URL,
+  ApiHttpError,
+  buildAuthHeaders,
+  clearAuthToken,
   extractApiErrorDetail,
+  getAuthToken,
   parseErrorResponse,
+  parseJsonResponse,
   PendingBackendEndpointError,
 } from './api';
+import { classifyHttpErrorKind, looksLikeHtmlPayload } from './apiUtils';
 import type { DocumentProcessResponse, PageText } from '../types/document';
 import type {
   BackendConfig,
@@ -21,7 +27,7 @@ export const CONFIG_API_AVAILABLE =
   import.meta.env.VITE_ENABLE_CONFIG_API === 'true';
 
 export const PROJECT_DOCUMENTS_API_AVAILABLE =
-  import.meta.env.VITE_ENABLE_PROJECT_DOCUMENTS_API === 'true';
+  import.meta.env.VITE_ENABLE_PROJECT_DOCUMENTS_API !== 'false';
 
 export const DOCUMENT_STREAM_API_AVAILABLE =
   import.meta.env.VITE_ENABLE_DOCUMENT_STREAM_API === 'true';
@@ -60,6 +66,10 @@ export function processDocumentWithProgress(
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `${API_BASE_URL}/documents/process`);
+    const token = getAuthToken();
+    if (token) {
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    }
 
     const onAbort = () => {
       xhr.abort();
@@ -101,6 +111,16 @@ export function processDocumentWithProgress(
       const contentType = xhr.getResponseHeader('content-type') || '';
 
       if (xhr.status >= 200 && xhr.status < 300) {
+        if (looksLikeHtmlPayload(xhr.responseText || '', contentType)) {
+          reject(
+            new ApiHttpError(
+              'Received HTML instead of JSON from the API. Check VITE_API_BASE_URL.',
+              xhr.status || 502,
+              'invalid_response',
+            ),
+          );
+          return;
+        }
         try {
           const parsed = JSON.parse(xhr.responseText) as DocumentProcessResponse;
           resolve(parsed);
@@ -164,46 +184,87 @@ export async function listProjectDocuments(
   if (!PROJECT_DOCUMENTS_API_AVAILABLE) {
     throw new PendingBackendEndpointError(path, 501);
   }
-  const response = await fetch(`${API_BASE_URL}${path}`, { signal });
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    headers: buildAuthHeaders(),
+    signal,
+  });
   if (!response.ok) {
+    if (response.status === 401) {
+      clearAuthToken();
+    }
     if ([404, 405, 501].includes(response.status)) {
       throw new PendingBackendEndpointError(path, response.status);
     }
-    throw new Error(
+    throw new ApiHttpError(
       await parseErrorResponse(response, 'Failed to list project documents'),
+      response.status,
+      classifyHttpErrorKind(response.status),
     );
   }
-  return response.json() as Promise<DocumentSummary[]>;
+  const payload = await parseJsonResponse<{
+    items?: Array<{
+      id: string;
+      project_id?: string | null;
+      original_filename: string;
+      document_type: string;
+      file_size_bytes: number;
+      page_count: number;
+      table_count?: number;
+      status: string;
+      processed_at?: string | null;
+      uploaded_at: string;
+    }>;
+  }>(response);
+  return (payload.items ?? []).map((doc) => ({
+    document_id: doc.id,
+    project_id: doc.project_id ?? projectId,
+    document_name: doc.original_filename,
+    volume_type: (doc.document_type as DprVolumeType) || 'main_report',
+    file_size_bytes: doc.file_size_bytes,
+    page_count: doc.page_count,
+    scanned_pages_count: 0,
+    table_count: doc.table_count ?? 0,
+    status: (doc.status as DocumentSummary['status']) || 'completed',
+    processed_at: doc.processed_at || doc.uploaded_at,
+  }));
 }
 
-/** @pendingBackend Requires POST /api/v1/projects/{project_id}/documents */
 export async function uploadProjectDocumentAsync(
   projectId: string,
   file: File,
   volumeType: DprVolumeType,
   signal?: AbortSignal,
 ): Promise<IngestionJob> {
-  const path = `/projects/${encodeURIComponent(projectId)}/documents`;
+  const path = '/documents';
   if (!PROJECT_DOCUMENTS_API_AVAILABLE) {
     throw new PendingBackendEndpointError(path, 501);
   }
   const formData = new FormData();
   formData.append('file', file);
-  formData.append('volume_type', volumeType);
+  formData.append('document_type', volumeType);
+  if (projectId && projectId !== 'default') {
+    formData.append('project_id', projectId);
+  }
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method: 'POST',
+    headers: buildAuthHeaders(),
     body: formData,
     signal,
   });
   if (!response.ok) {
+    if (response.status === 401) {
+      clearAuthToken();
+    }
     if ([404, 405, 501].includes(response.status)) {
       throw new PendingBackendEndpointError(path, response.status);
     }
-    throw new Error(
+    throw new ApiHttpError(
       await parseErrorResponse(response, 'Failed to upload project document'),
+      response.status,
+      classifyHttpErrorKind(response.status),
     );
   }
-  return response.json() as Promise<IngestionJob>;
+  return parseJsonResponse<IngestionJob>(response);
 }
 
 /** @pendingBackend Requires GET /api/v1/jobs/{job_id} */

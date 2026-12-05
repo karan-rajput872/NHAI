@@ -15,19 +15,20 @@ const PROJECT_SUBROUTES = [
   'comparison',
   'review',
   'reports',
+  'risks',
 ];
 
 export function ProjectSelector() {
-  const { activeProjectId, setActiveProjectId, backendOnline } =
+  const { activeProjectId, setActiveProjectId, backendOnline, currentUser } =
     useDprSession();
   const { pathname } = useLocation();
   const navigate = useNavigate();
 
   const projectsQuery = useQuery({
-    queryKey: ['projects'],
+    queryKey: ['projects', currentUser?.id ?? 'anon'],
     queryFn: ({ signal }) => listProjects(signal),
     retry: false,
-    enabled: PROJECTS_API_AVAILABLE && backendOnline !== false,
+    enabled: PROJECTS_API_AVAILABLE && Boolean(currentUser) && backendOnline === true,
   });
 
   const projects = projectsQuery.data ?? [];

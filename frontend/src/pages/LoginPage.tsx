@@ -2,10 +2,12 @@ import { FormEvent, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ShieldCheck } from 'lucide-react';
 import { Button } from '../components/ui/Button';
+import { useDprSession } from '../context/DprSessionContext';
 import { loginWithCredentials } from '../services/authService';
 
 export function LoginPage() {
   const navigate = useNavigate();
+  const { refreshCurrentUser } = useDprSession();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -17,6 +19,7 @@ export function LoginPage() {
     setSubmitting(true);
     try {
       await loginWithCredentials(email.trim(), password);
+      await refreshCurrentUser();
       navigate('/dashboard');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to sign in.');

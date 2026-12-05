@@ -2,8 +2,9 @@
 
 from contextlib import asynccontextmanager
 import logging
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.routes.admin_storage import router as admin_storage_router
 from app.api.routes.auth import router as auth_router
@@ -23,7 +24,11 @@ from app.api.routes.validation import (
 )
 from app.core.config import get_settings
 from app.core.database import bootstrap_fresh_dev_db_if_empty, init_db
-from app.core.observability import RequestCorrelationMiddleware
+from app.core.observability import (
+    RequestCorrelationMiddleware,
+    get_correlation_id,
+    sanitize_correlation_id,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -89,6 +94,25 @@ def create_app() -> FastAPI:
     application.include_router(risks_router, prefix=settings.api_v1_prefix)
     application.include_router(standards_router, prefix=settings.api_v1_prefix)
     application.include_router(admin_storage_router, prefix=settings.api_v1_prefix)
+
+    @application.exception_handler(Exception)
+    async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        corr_id = get_correlation_id()
+        if corr_id == "-":
+            corr_id = sanitize_correlation_id(
+                request.headers.get("x-request-id") or request.headers.get("x-correlation-id")
+            )
+        logger.exception(
+            "Unhandled exception during %s %s (request_id=%s)",
+            request.method,
+            request.url.path,
+            corr_id,
+        )
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Internal server error.", "request_id": corr_id},
+            headers={"X-Request-ID": corr_id},
+        )
 
     return application
 

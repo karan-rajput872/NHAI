@@ -223,3 +223,43 @@ def test_observability_diagnostics_and_auth_rate_limit(tmp_path: Path, caplog) -
         access_logger.removeHandler(handler)
         auth_rate_limiter.reset()
         engine.dispose()
+
+
+def test_malformed_journal_recovery_and_global_500_handler(tmp_path: Path) -> None:
+    # 1. Malformed and incomplete journal entries are skipped safely without deleting valid files
+    storage_dir = tmp_path / "uploads"
+    quarantine_dir = tmp_path / "quarantine"
+    storage_dir.mkdir()
+    quarantine_dir.mkdir()
+    j_dir = quarantine_dir / ".journal"
+    j_dir.mkdir()
+    (j_dir / "corrupt.json").write_text("{not-valid-json", encoding="utf-8")
+    (j_dir / "incomplete.json").write_text('{"state": "INTENT_QUARANTINE"}', encoding="utf-8")
+    valid_file = storage_dir / "keep.pdf"
+    valid_file.write_bytes(b"%PDF-1.4 keep")
+
+    recovered = recover_pending_journal_entries(
+        quarantine_dir,
+        active_db_filenames={"keep.pdf"},
+    )
+    assert len(recovered) == 1
+    assert recovered[0]["action"] == "INCOMPLETE_IGNORED"
+    assert valid_file.exists()
+
+    # 2. Global unhandled exception handler hides raw stack traces and returns request_id
+    from app.main import create_app
+
+    app = create_app()
+
+    @app.get("/api/v1/_test_crash")
+    def _crash():
+        raise RuntimeError("SECRET_DB_PASSWORD_LEAK_CHECK")
+
+    client = TestClient(app, raise_server_exceptions=False)
+    res = client.get("/api/v1/_test_crash", headers={"X-Request-ID": "req-crash-1"})
+    assert res.status_code == 500
+    body = res.json()
+    assert body["detail"] == "Internal server error."
+    assert body["request_id"] == "req-crash-1"
+    assert "SECRET_DB_PASSWORD_LEAK_CHECK" not in res.text
+    assert "Traceback" not in res.text

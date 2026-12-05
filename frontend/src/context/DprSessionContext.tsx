@@ -2,12 +2,24 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useRef,
   useState,
   type ReactNode,
 } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { fetchHealth, processDocument } from '../services/api';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  classifyApiHealthState,
+  fetchHealth,
+  getAuthToken,
+  processDocument,
+  type ApiHealthState,
+} from '../services/api';
+import {
+  fetchCurrentUser,
+  logout as clearAuthSession,
+  type AuthUser,
+} from '../services/authService';
 import { processDocumentWithProgress } from '../services/documentService';
 import type {
   DocumentProcessResponse,
@@ -35,9 +47,14 @@ export interface BatchUploadRequestItem {
 interface DprSessionContextValue {
   health: HealthStatus | null;
   backendOnline: boolean | null;
+  apiStatusState: ApiHealthState;
   healthError: string | null;
   isCheckingHealth: boolean;
   recheckHealth: () => Promise<void>;
+  currentUser: AuthUser | null;
+  isAuthLoading: boolean;
+  refreshCurrentUser: () => Promise<void>;
+  signOut: () => void;
   activeProjectId: string;
   setActiveProjectId: (projectId: string) => void;
   processedDocs: DocumentProcessResponse[];
@@ -69,7 +86,12 @@ interface DprSessionContextValue {
 const DprSessionContext = createContext<DprSessionContextValue | null>(null);
 
 export function DprSessionProvider({ children }: { children: ReactNode }) {
+  const queryClient = useQueryClient();
   const [activeProjectId, setActiveProjectId] = useState('default');
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [isAuthLoading, setIsAuthLoading] = useState<boolean>(() =>
+    Boolean(getAuthToken()),
+  );
   const [processedDocs, setProcessedDocs] = useState<DocumentProcessResponse[]>(
     [],
   );
@@ -90,11 +112,16 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
     refetchOnWindowFocus: false,
   });
 
-  const backendOnline = healthQuery.isLoading
-    ? null
-    : healthQuery.isSuccess
-      ? true
-      : false;
+  const apiStatusState = classifyApiHealthState(
+    healthQuery.isLoading,
+    healthQuery.data,
+    healthQuery.isError ? healthQuery.error : null,
+  );
+
+  const backendOnline =
+    apiStatusState === 'checking'
+      ? null
+      : apiStatusState === 'healthy' || apiStatusState === 'unauthorized';
 
   const healthError = healthQuery.isError
     ? healthQuery.error instanceof Error
@@ -105,6 +132,33 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
   const recheckHealth = useCallback(async () => {
     await healthQuery.refetch();
   }, [healthQuery]);
+
+  const refreshCurrentUser = useCallback(async () => {
+    if (!getAuthToken()) {
+      setCurrentUser(null);
+      setIsAuthLoading(false);
+      return;
+    }
+    setIsAuthLoading(true);
+    try {
+      const user = await fetchCurrentUser();
+      setCurrentUser(user);
+    } catch {
+      setCurrentUser(null);
+    } finally {
+      setIsAuthLoading(false);
+    }
+  }, []);
+
+  const signOut = useCallback(() => {
+    clearAuthSession();
+    setCurrentUser(null);
+    queryClient.removeQueries({ queryKey: ['projects'] });
+  }, [queryClient]);
+
+  useEffect(() => {
+    void refreshCurrentUser();
+  }, [refreshCurrentUser]);
 
   const dismissNotification = useCallback((id: string) => {
     setNotifications((prev) => prev.filter((item) => item.id !== id));
@@ -353,9 +407,14 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
       value={{
         health: healthQuery.data ?? null,
         backendOnline,
+        apiStatusState,
         healthError,
         isCheckingHealth: healthQuery.isFetching,
         recheckHealth,
+        currentUser,
+        isAuthLoading,
+        refreshCurrentUser,
+        signOut,
         activeProjectId,
         setActiveProjectId,
         processedDocs,

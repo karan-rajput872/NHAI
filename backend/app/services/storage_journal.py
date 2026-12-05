@@ -95,8 +95,21 @@ def recover_pending_journal_entries(
             continue
 
         filename = str(payload.get("storage_filename") or "")
-        src = Path(str(payload.get("source_path") or ""))
-        q_path = Path(str(payload.get("quarantine_path") or ""))
+        raw_src = str(payload.get("source_path") or "")
+        raw_q = str(payload.get("quarantine_path") or "")
+        if not filename or not raw_src:
+            complete_quarantine_journal(entry_path, state="INCOMPLETE_IGNORED")
+            results.append(
+                {
+                    "operation_id": payload.get("operation_id"),
+                    "storage_filename": filename,
+                    "action": "INCOMPLETE_IGNORED",
+                }
+            )
+            continue
+
+        src = Path(raw_src)
+        q_path = Path(raw_q)
         action = "NOOP"
 
         if filename in active_db_filenames:
