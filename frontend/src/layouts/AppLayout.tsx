@@ -3,7 +3,7 @@ import { Outlet, useParams } from 'react-router-dom';
 import { MainContent } from '../components/layout/MainContent';
 import { Topbar } from '../components/layout/Topbar';
 import { Sidebar } from '../components/Sidebar';
-import { ErrorState, LoadingState } from '../components/ui';
+import { ErrorState } from '../components/ui';
 import { DEMO_GUEST_MODE } from '../config/demoMode';
 import { useDprSession } from '../context/DprSessionContext';
 
@@ -38,25 +38,22 @@ export function AppLayout() {
       <div className="flex min-w-0 flex-1 flex-col">
         <Topbar onOpenMobileMenu={() => setMobileNavOpen(true)} />
         <MainContent>
-          {DEMO_GUEST_MODE && !currentUser ? (
-            isAuthLoading || backendOnline === null ? (
-              <LoadingState label="Initializing isolated guest demo workspace..." />
-            ) : (
+          {DEMO_GUEST_MODE && !currentUser && !isAuthLoading && backendOnline !== null && (
+            <div className="mb-4">
               <ErrorState
-                title="Demo Workspace Unavailable"
+                title="Guest Session Pending Backend Deployment"
                 message={
                   authError ||
                   healthError ||
-                  'Unable to reach the backend API to initialize a guest workspace session.'
+                  'Unable to initialize a guest workspace session on the backend API.'
                 }
                 onRetry={() => {
                   void recheckHealth().then(() => retryGuestSession());
                 }}
               />
-            )
-          ) : (
-            <Outlet />
+            </div>
           )}
+          <Outlet />
         </MainContent>
       </div>
     </div>
