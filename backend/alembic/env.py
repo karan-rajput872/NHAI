@@ -3,7 +3,7 @@
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import engine_from_config, pool
+from sqlalchemy import engine_from_config, inspect, pool
 
 from app.core.config import get_settings, normalize_database_url
 from app.core.database import Base
@@ -20,6 +20,7 @@ import app.models.risk_intelligence  # noqa: F401
 import app.models.standard_source  # noqa: F401
 import app.models.storage_audit  # noqa: F401
 import app.models.table  # noqa: F401
+import app.models.auth_session  # noqa: F401
 import app.models.user  # noqa: F401
 import app.models.validation_result  # noqa: F401
 
@@ -81,6 +82,21 @@ def run_migrations_online() -> None:
             # SQLite table-rebuild migrations (batch_alter_table) require foreign_keys=OFF
             # so DROP TABLE on a parent table does not trigger ON DELETE CASCADE data loss.
             connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
+            connection.commit()
+        else:
+            # Alembic defaults alembic_version.version_num to VARCHAR(32), which truncates
+            # longer revision IDs like 0003_phase_c_standards_and_validation_project (45 chars)
+            # on PostgreSQL. Ensure VARCHAR(128) before running stamp/upgrade.
+            if inspect(connection).has_table("alembic_version"):
+                connection.exec_driver_sql(
+                    "ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(128)"
+                )
+            else:
+                connection.exec_driver_sql(
+                    "CREATE TABLE alembic_version ("
+                    "version_num VARCHAR(128) NOT NULL, "
+                    "CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num))"
+                )
             connection.commit()
 
         context.configure(
