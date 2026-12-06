@@ -3,6 +3,7 @@
 from functools import lru_cache
 from pathlib import Path
 import secrets
+from urllib.parse import urlparse
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
@@ -139,6 +140,20 @@ class Settings(BaseSettings):
             raise ValueError(
                 "Wildcard '*' CORS origin is not permitted when APP_ENV is production."
             )
+        for origin in self.cors_origin_list:
+            if origin == "*":
+                continue
+            parsed_origin = urlparse(origin)
+            if (
+                parsed_origin.scheme not in {"http", "https"}
+                or not parsed_origin.netloc
+                or parsed_origin.path not in {"", "/"}
+                or parsed_origin.query
+                or parsed_origin.fragment
+            ):
+                raise ValueError(
+                    f"Invalid CORS origin '{origin}'. Provide scheme and host only (e.g. 'https://example.vercel.app')."
+                )
         if self.is_production and self.cors_origin_regex.strip() in {".*", "^.*$"}:
             raise ValueError(
                 "Unrestricted CORS_ORIGIN_REGEX is not permitted when APP_ENV is production."
@@ -207,11 +222,14 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        return [
-            origin.strip().rstrip("/")
-            for origin in self.cors_origins.split(",")
-            if origin.strip().rstrip("/")
-        ]
+        seen: set[str] = set()
+        origins: list[str] = []
+        for raw in self.cors_origins.split(","):
+            cleaned = raw.strip().rstrip("/")
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                origins.append(cleaned)
+        return origins
 
     @property
     def resolved_temp_dir(self) -> Path:

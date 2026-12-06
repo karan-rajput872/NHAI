@@ -2,6 +2,7 @@
 
 from contextlib import asynccontextmanager
 import logging
+import re
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -59,6 +60,23 @@ async def lifespan(_app: FastAPI):
     yield
 
 
+def _cors_headers_for_request(request: Request, settings) -> dict[str, str]:
+    """Return CORS response headers for an allowed Origin on error responses."""
+    origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    if not origin:
+        return {}
+    allowed = origin in settings.cors_origin_list
+    if not allowed and settings.cors_origin_regex.strip():
+        allowed = bool(re.fullmatch(settings.cors_origin_regex.strip(), origin))
+    if not allowed:
+        return {}
+    return {
+        "Access-Control-Allow-Origin": origin,
+        "Access-Control-Expose-Headers": "Content-Disposition",
+        "Vary": "Origin",
+    }
+
+
 def create_app() -> FastAPI:
     """Create and configure the FastAPI application."""
     settings = get_settings()
@@ -109,10 +127,12 @@ def create_app() -> FastAPI:
             request.url.path,
             corr_id,
         )
+        headers = {"X-Request-ID": corr_id}
+        headers.update(_cors_headers_for_request(request, settings))
         return JSONResponse(
             status_code=500,
             content={"detail": "Internal server error.", "request_id": corr_id},
-            headers={"X-Request-ID": corr_id},
+            headers=headers,
         )
 
     return application

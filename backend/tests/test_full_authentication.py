@@ -3,6 +3,7 @@
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -218,3 +219,75 @@ def test_password_reset_email_verification_and_cross_user_isolation(tmp_path: Pa
         assert relogin.status_code == 200
     finally:
         engine.dispose()
+
+
+def test_cors_origin_normalization_preflight_and_error_headers(monkeypatch) -> None:
+    from app.core.config import Settings, get_settings
+    from app.main import _cors_headers_for_request, create_app
+
+    # Normalization: whitespace, trailing slash, deduplication
+    settings = Settings(
+        cors_origins=" https://highwayauthority-git-main-priyanshukaran25-5139.vercel.app/ , https://highwayauthority.vercel.app , https://highwayauthority.vercel.app/ ",
+    )
+    assert settings.cors_origin_list == [
+        "https://highwayauthority-git-main-priyanshukaran25-5139.vercel.app",
+        "https://highwayauthority.vercel.app",
+    ]
+
+    # Reject path-containing origin
+    with pytest.raises(ValueError, match="Invalid CORS origin"):
+        Settings(cors_origins="https://highwayauthority.vercel.app/login")
+
+    # Preflight verification on create_app()
+    monkeypatch.setenv(
+        "CORS_ORIGINS",
+        "https://highwayauthority-git-main-priyanshukaran25-5139.vercel.app,https://highwayauthority.vercel.app",
+    )
+    get_settings.cache_clear()
+    try:
+        cors_app = create_app()
+        client = TestClient(cors_app)
+        approved = "https://highwayauthority-git-main-priyanshukaran25-5139.vercel.app"
+        for path in [
+            "/api/v1/auth/login",
+            "/api/v1/auth/register",
+            "/api/v1/auth/google",
+            "/api/v1/auth/refresh",
+            "/api/v1/projects",
+            "/api/v1/documents/upload",
+        ]:
+            resp = client.options(
+                path,
+                headers={
+                    "Origin": approved,
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "content-type,authorization",
+                },
+            )
+            assert resp.status_code == 200
+            assert resp.headers.get("access-control-allow-origin") == approved
+
+        disallowed = client.options(
+            "/api/v1/auth/login",
+            headers={
+                "Origin": "https://evil.example.com",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+        assert disallowed.status_code == 400
+        assert "access-control-allow-origin" not in disallowed.headers
+
+        # Verify _cors_headers_for_request emits ACAO for approved origin and omits for unapproved
+        class _DummyReq:
+            def __init__(self, origin: str):
+                self.headers = {"origin": origin}
+
+        ok_headers = _cors_headers_for_request(_DummyReq(approved), get_settings())
+        assert ok_headers["Access-Control-Allow-Origin"] == approved
+        assert ok_headers["Vary"] == "Origin"
+        bad_headers = _cors_headers_for_request(_DummyReq("https://evil.example.com"), get_settings())
+        assert bad_headers == {}
+    finally:
+        get_settings.cache_clear()
+
