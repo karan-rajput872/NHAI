@@ -179,17 +179,11 @@ export function RiskIntelligencePage() {
 
   if (unauthenticated) {
     return (
-      <div className="rounded-lg border border-amber-200 bg-amber-50 p-6">
-        <h2 className="text-base font-semibold text-amber-900">Workspace session unavailable</h2>
-        <p className="mt-1 text-sm text-amber-800">
-          Your guest workspace session is missing or expired. Retry to initialize a fresh guest workspace.
-        </p>
-        <div className="mt-3">
-          <Button variant="primary" size="sm" onClick={retryGuestSession}>
-            Retry Workspace
-          </Button>
-        </div>
-      </div>
+      <ErrorState
+        title="Guest workspace session unavailable"
+        message="Your guest workspace session could not be verified for this project. Retry to initialize a fresh guest workspace."
+        onRetry={retryGuestSession}
+      />
     );
   }
 

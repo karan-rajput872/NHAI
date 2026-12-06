@@ -306,10 +306,10 @@ export function DocumentUploadPage() {
           <div className="flex items-start gap-2">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
             <div>
-              <p className="font-semibold">Guest workspace session required for DPR uploads</p>
+              <p className="font-semibold">Guest workspace session unavailable</p>
               <p className="mt-0.5 text-amber-900">
                 {authError ||
-                  'Initialize your isolated guest workspace to upload and process PDFs.'}
+                  'Initialize an isolated guest workspace to upload and persist DPR PDFs.'}
               </p>
             </div>
           </div>
@@ -328,8 +328,8 @@ export function DocumentUploadPage() {
       {showPersistenceInfo && (
         <div className="rounded-md border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-600">
           {isTempSession
-            ? 'Files uploaded in quick guest mode are processed via POST /api/v1/documents/process. Select or create a DPR project for persisted database storage.'
-            : `Documents uploaded inside Project ${projectId} are stored against your guest project workspace.`}
+            ? 'Files uploaded in Guest workspace are processed via POST /api/v1/documents/process. Create or select a DPR project for persisted database storage.'
+            : `Documents uploaded inside Project ${projectId} are stored against your guest backend project workspace.`}
         </div>
       )}
 

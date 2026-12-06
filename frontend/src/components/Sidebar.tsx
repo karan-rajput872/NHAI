@@ -160,7 +160,7 @@ export function Sidebar({
           </span>
           {activeProjectId === 'default' && (
             <span
-              title="Guest workspace keeps quick-processed PDFs in browser memory only. Select or create a project for persisted backend storage."
+              title="Guest workspace keeps ad-hoc PDFs in browser memory until you create or select a DPR project for persisted backend storage."
               className="text-slate-400 hover:text-slate-200"
             >
               <Info className="h-3 w-3" />

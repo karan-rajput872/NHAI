@@ -37,7 +37,7 @@ function statusTone(status: ProjectStatus) {
 }
 
 export function ProjectsPage() {
-  const { backendOnline, currentUser, isAuthLoading, authError, retryGuestSession } = useDprSession();
+  const { backendOnline, currentUser, isAuthLoading, retryGuestSession } = useDprSession();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ProjectStatus>('all');
   const [sortBy, setSortBy] = useState<SortOption>('created_desc');
@@ -251,18 +251,19 @@ export function ProjectsPage() {
             'GET /api/v1/projects/{project_id}',
           ]}
         />
-      ) : isAuthLoading || (!currentUser && backendOnline === true && !authError) ? (
+      ) : isAuthLoading || (!currentUser && backendOnline === true) ? (
         <LoadingState label="Initializing guest workspace..." />
       ) : !currentUser ? (
         <EmptyState
           icon={<FolderKanban className="h-5 w-5" />}
           title="Guest workspace unavailable"
-          description={
-            authError ||
-            'Unable to initialize your isolated guest workspace to load persisted DPR projects.'
-          }
+          description="Unable to initialize your isolated guest workspace. Retry or check backend connectivity."
           action={
-            <Button variant="primary" size="sm" onClick={retryGuestSession}>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={retryGuestSession}
+            >
               Retry Workspace
             </Button>
           }
