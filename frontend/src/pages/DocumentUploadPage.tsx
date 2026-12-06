@@ -4,6 +4,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Clock3,
+  Download,
   Eye,
   FileText,
   FileUp,
@@ -27,6 +28,7 @@ import {
 } from '../components/ui';
 import { useDprSession } from '../context/DprSessionContext';
 import {
+  downloadDocumentBlob,
   formatFileSize,
   getBackendUploadConfig,
   listProjectDocuments,
@@ -247,6 +249,25 @@ export function DocumentUploadPage() {
           >
             Inspect
           </Button>
+          {doc.status === 'completed' && doc.source === 'project_async_api' && (
+            <Button
+              variant="secondary"
+              size="sm"
+              leftIcon={<Download className="h-3.5 w-3.5" />}
+              onClick={() => {
+                void downloadDocumentBlob(doc.id).then((blob) => {
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = doc.documentName || 'document.pdf';
+                  a.click();
+                  URL.revokeObjectURL(url);
+                });
+              }}
+            >
+              Download
+            </Button>
+          )}
           {doc.source === 'session_sync_api' && doc.status === 'failed' && (
             <button
               type="button"

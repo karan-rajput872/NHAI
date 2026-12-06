@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.auth import require_admin
 from app.core.config import Settings, get_settings
+from app.services.object_storage_service import get_object_storage_adapter
 from app.core.database import get_db
 from app.core.migrations import HEAD_REVISION
 from app.document_processing.ocr_engine import OcrSettings, TesseractOcrEngine
@@ -87,7 +88,11 @@ def readiness_probe(
 
     storage_ok = False
     try:
-        storage_ok = settings.resolved_upload_dir.exists() and settings.resolved_quarantine_dir.exists()
+        if settings.uses_supabase_s3:
+            adapter = get_object_storage_adapter(settings)
+            storage_ok, _ = adapter.check_connectivity() if adapter else (False, "unconfigured")
+        else:
+            storage_ok = settings.resolved_upload_dir.exists() and settings.resolved_quarantine_dir.exists()
     except Exception:
         storage_ok = False
 
@@ -103,7 +108,7 @@ def readiness_probe(
     )
 
     warnings: list[str] = []
-    if settings.is_production and settings.uses_relative_upload_dir:
+    if settings.is_production and settings.uses_relative_upload_dir and not settings.uses_supabase_s3:
         warnings.append("Permanent upload storage uses a relative path; configure a persistent volume.")
     if settings.is_production and settings.uses_local_sqlite:
         warnings.append("Production is using local SQLite; configure external PostgreSQL for durability.")

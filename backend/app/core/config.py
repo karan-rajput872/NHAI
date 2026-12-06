@@ -84,6 +84,15 @@ class Settings(BaseSettings):
     db_auto_init: bool | None = None
     upload_storage_dir: str = "data/uploads"
     storage_quarantine_dir: str = ""
+    document_storage_backend: str = "local"
+    supabase_s3_endpoint: str = ""
+    supabase_s3_region: str = "ap-northeast-1"
+    supabase_s3_bucket: str = ""
+    supabase_s3_access_key_id: str = ""
+    supabase_s3_secret_access_key: str = ""
+    supabase_s3_connect_timeout_seconds: int = Field(default=10, ge=1, le=60)
+    supabase_s3_read_timeout_seconds: int = Field(default=30, ge=1, le=300)
+    supabase_s3_signed_url_expire_seconds: int = Field(default=300, ge=30, le=3600)
     storage_orphan_grace_period_hours: int = Field(default=72, ge=0, le=8760)
     storage_quarantine_retention_days: int = Field(default=30, ge=0, le=3650)
     storage_cleanup_enabled: bool = False
@@ -177,7 +186,38 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "AI_API_KEY must be configured when AI_PROVIDER_ENABLED is true in production."
                 )
+
+        self.document_storage_backend = (self.document_storage_backend or "local").strip().lower()
+        if self.document_storage_backend not in {"local", "supabase_s3"}:
+            raise ValueError(
+                f"Unsupported DOCUMENT_STORAGE_BACKEND '{self.document_storage_backend}'. Allowed: ['local', 'supabase_s3']."
+            )
+        if self.document_storage_backend == "supabase_s3":
+            missing_s3: list[str] = []
+            if not self.supabase_s3_endpoint.strip():
+                missing_s3.append("SUPABASE_S3_ENDPOINT")
+            if not self.supabase_s3_region.strip():
+                missing_s3.append("SUPABASE_S3_REGION")
+            if not self.supabase_s3_bucket.strip():
+                missing_s3.append("SUPABASE_S3_BUCKET")
+            if not self.supabase_s3_access_key_id.strip():
+                missing_s3.append("SUPABASE_S3_ACCESS_KEY_ID")
+            if not self.supabase_s3_secret_access_key.strip():
+                missing_s3.append("SUPABASE_S3_SECRET_ACCESS_KEY")
+            if missing_s3:
+                raise ValueError(
+                    f"Missing required Supabase S3 settings when DOCUMENT_STORAGE_BACKEND=supabase_s3: {', '.join(missing_s3)}."
+                )
+            endpoint_parsed = urlparse(self.supabase_s3_endpoint.strip())
+            if endpoint_parsed.scheme not in {"http", "https"} or not endpoint_parsed.netloc:
+                raise ValueError(
+                    "SUPABASE_S3_ENDPOINT must be a valid http:// or https:// URL."
+                )
         return self
+
+    @property
+    def uses_supabase_s3(self) -> bool:
+        return self.document_storage_backend == "supabase_s3"
 
     @property
     def resolved_jwt_secret(self) -> str:

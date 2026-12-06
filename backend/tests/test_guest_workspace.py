@@ -157,6 +157,10 @@ def test_guest_workspace_full_workflow_isolation_and_admin_boundaries(tmp_path: 
         assert client.get(f"/api/v1/projects/{project_id}/extraction", headers=headers_b).status_code == 403
         assert client.get(f"/api/v1/projects/{project_id}/documents", headers=headers_b).status_code == 403
         assert client.get(f"/api/v1/documents/{doc_id}", headers=headers_b).status_code == 403
+        assert client.get(f"/api/v1/documents/{doc_id}/download", headers=headers_b).status_code == 403
+        dl_a = client.get(f"/api/v1/documents/{doc_id}/download", headers=headers_a)
+        assert dl_a.status_code == 200
+        assert dl_a.content.startswith(b"%PDF-")
         assert client.get(f"/api/v1/projects/{project_id}/reviews", headers=headers_b).status_code == 403
         assert (
             client.get(

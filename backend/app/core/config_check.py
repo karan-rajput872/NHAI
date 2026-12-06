@@ -44,9 +44,9 @@ def validate_configuration(settings: Settings | None = None) -> dict:
             warnings.append(
                 "APP_ENV=production is using SQLite; external PostgreSQL is recommended for multi-worker deployments."
             )
-        if settings.uses_relative_upload_dir:
+        if settings.uses_relative_upload_dir and not settings.uses_supabase_s3:
             warnings.append(
-                "UPLOAD_STORAGE_DIR is relative; mount an absolute persistent volume in production."
+                "UPLOAD_STORAGE_DIR is relative; mount an absolute persistent volume or configure DOCUMENT_STORAGE_BACKEND=supabase_s3 in production."
             )
         if settings.sql_echo:
             warnings.append("SQL_ECHO=true is enabled in production; disable to avoid noisy logs.")
@@ -72,6 +72,12 @@ def validate_configuration(settings: Settings | None = None) -> dict:
         "jwt_algorithm": settings.jwt_algorithm,
         "cors_origins": settings.cors_origin_list,
         "max_upload_size_mb": settings.max_upload_size_mb,
+        "document_storage_backend": settings.document_storage_backend,
+        "supabase_s3_endpoint": settings.supabase_s3_endpoint.strip() or "<unset>",
+        "supabase_s3_region": settings.supabase_s3_region.strip() or "<unset>",
+        "supabase_s3_bucket": settings.supabase_s3_bucket.strip() or "<unset>",
+        "supabase_s3_access_key_id": _mask_secret(settings.supabase_s3_access_key_id),
+        "supabase_s3_secret_access_key": _mask_secret(settings.supabase_s3_secret_access_key),
         "storage_cleanup_enabled": settings.storage_cleanup_enabled,
         "ocr_enabled": settings.ocr_enabled,
         "ai_provider_enabled": settings.ai_provider_enabled,

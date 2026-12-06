@@ -42,6 +42,11 @@ from app.schemas.document import (
 )
 from app.schemas.page import PageDetailResponse, PageListResponse, PageSummary
 from app.schemas.table import TableDataPayload, TableItem, TableListResponse
+from app.services.object_storage_service import (
+    ObjectStorageError,
+    SupabaseS3StorageAdapter,
+    build_safe_object_key,
+)
 from app.services.storage_service import (
     StorageError,
     delete_stored_file,
@@ -185,6 +190,8 @@ def _extract_and_persist(
     ocr_min_text_chars: int = 20,
     owner_user_id: str | None = None,
     project_id: str | None = None,
+    object_storage: SupabaseS3StorageAdapter | None = None,
+    storage_metadata: dict | None = None,
 ) -> DocumentUploadResponse:
     """Extract pages and tables from stored_path and persist to SQLite atomically."""
     uploaded_at = datetime.now(timezone.utc)
@@ -254,6 +261,10 @@ def _extract_and_persist(
             warnings=warnings,
         )
 
+        extraction_summary_payload = summary_model.model_dump()
+        if storage_metadata is not None:
+            extraction_summary_payload["storage"] = storage_metadata
+
         doc_record = DocumentRecord(
             id=document_id,
             project_id=project_id,
@@ -269,7 +280,7 @@ def _extract_and_persist(
             warning_count=len(warnings),
             status=final_status.value,
             extraction_method=doc_extraction_method,
-            extraction_summary=summary_model.model_dump(),
+            extraction_summary=extraction_summary_payload,
             error_message=None,
             uploaded_at=uploaded_at,
             processed_at=processed_at,
@@ -335,34 +346,64 @@ def _extract_and_persist(
         )
     except SQLAlchemyError as exc:
         db.rollback()
-        deleted, rollback_err = delete_stored_file(storage_dir, storage_filename)
-        if not deleted:
-            _record_storage_failure_audit(
-                db,
-                action="UPLOAD_ROLLBACK",
-                target_identifier=document_id,
-                original_filename=storage_filename,
-                quarantine_filename=None,
-                reason="Upload rollback cleanup failed after database error.",
-                error_code="ROLLBACK_UNLINK_FAILED",
-                error_detail=rollback_err,
-            )
+        if object_storage is not None and storage_metadata is not None:
+            try:
+                object_storage.delete_object(storage_metadata["object_key"])
+            except Exception as obj_exc:
+                _record_storage_failure_audit(
+                    db,
+                    action="UPLOAD_ROLLBACK",
+                    target_identifier=document_id,
+                    original_filename=storage_metadata["object_key"],
+                    quarantine_filename=None,
+                    reason="Object storage rollback cleanup failed after database error.",
+                    error_code="OBJECT_ROLLBACK_DELETE_FAILED",
+                    error_detail=str(obj_exc),
+                )
+        else:
+            deleted, rollback_err = delete_stored_file(storage_dir, storage_filename)
+            if not deleted:
+                _record_storage_failure_audit(
+                    db,
+                    action="UPLOAD_ROLLBACK",
+                    target_identifier=document_id,
+                    original_filename=storage_filename,
+                    quarantine_filename=None,
+                    reason="Upload rollback cleanup failed after database error.",
+                    error_code="ROLLBACK_UNLINK_FAILED",
+                    error_detail=rollback_err,
+                )
         logger.exception("Database error while persisting document_id=%s", document_id)
         raise DatabaseOperationError("Failed to persist document extraction results.") from exc
     except Exception as exc:
         db.rollback()
-        deleted, rollback_err = delete_stored_file(storage_dir, storage_filename)
-        if not deleted:
-            _record_storage_failure_audit(
-                db,
-                action="UPLOAD_ROLLBACK",
-                target_identifier=document_id,
-                original_filename=storage_filename,
-                quarantine_filename=None,
-                reason=f"Upload rollback cleanup failed after {type(exc).__name__}.",
-                error_code="ROLLBACK_UNLINK_FAILED",
-                error_detail=rollback_err,
-            )
+        if object_storage is not None and storage_metadata is not None:
+            try:
+                object_storage.delete_object(storage_metadata["object_key"])
+            except Exception as obj_exc:
+                _record_storage_failure_audit(
+                    db,
+                    action="UPLOAD_ROLLBACK",
+                    target_identifier=document_id,
+                    original_filename=storage_metadata["object_key"],
+                    quarantine_filename=None,
+                    reason=f"Object storage rollback cleanup failed after {type(exc).__name__}.",
+                    error_code="OBJECT_ROLLBACK_DELETE_FAILED",
+                    error_detail=str(obj_exc),
+                )
+        else:
+            deleted, rollback_err = delete_stored_file(storage_dir, storage_filename)
+            if not deleted:
+                _record_storage_failure_audit(
+                    db,
+                    action="UPLOAD_ROLLBACK",
+                    target_identifier=document_id,
+                    original_filename=storage_filename,
+                    quarantine_filename=None,
+                    reason=f"Upload rollback cleanup failed after {type(exc).__name__}.",
+                    error_code="ROLLBACK_UNLINK_FAILED",
+                    error_detail=rollback_err,
+                )
         raise
 
 
@@ -378,6 +419,7 @@ def ingest_and_process_from_path(
     ocr_engine: OcrEngine | None = None,
     owner_user_id: str | None = None,
     project_id: str | None = None,
+    object_storage: SupabaseS3StorageAdapter | None = None,
 ) -> DocumentUploadResponse:
     """Validate PDF structure from a streamed temp file, store privately, extract, and persist."""
     _validate_pdf_file_structure(temp_path, None, safe_name)
@@ -391,6 +433,32 @@ def ingest_and_process_from_path(
 
     document_id = str(uuid.uuid4())
     storage_filename = generate_storage_filename(document_id)
+    if object_storage is not None:
+        object_key = build_safe_object_key(document_id, project_id)
+        storage_metadata = object_storage.upload_file_from_path(
+            object_key,
+            temp_path,
+            content_type=normalized_mime,
+            metadata={"document_id": document_id},
+        )
+        return _extract_and_persist(
+            db=db,
+            document_id=document_id,
+            storage_filename=storage_filename,
+            stored_path=temp_path,
+            safe_name=safe_name,
+            normalized_mime=normalized_mime,
+            file_size_bytes=file_size_bytes,
+            document_type=document_type,
+            storage_dir=storage_dir,
+            ocr_engine=active_ocr,
+            ocr_min_text_chars=min_chars,
+            owner_user_id=owner_user_id,
+            project_id=project_id,
+            object_storage=object_storage,
+            storage_metadata=storage_metadata,
+        )
+
     with track_active_storage_file(storage_filename):
         stored_path = save_upload_from_path(storage_dir, storage_filename, temp_path)
 
@@ -673,14 +741,59 @@ def list_document_tables(
     )
 
 
+def get_document_storage_metadata(doc: DocumentRecord) -> dict | None:
+    """Return persisted object-storage metadata for a document if stored externally."""
+    if isinstance(doc.extraction_summary, dict):
+        storage = doc.extraction_summary.get("storage")
+        if isinstance(storage, dict) and storage.get("provider"):
+            return storage
+    return None
+
+
 def delete_document(
     db: Session,
     document_id: str,
     storage_dir: Path,
     quarantine_dir: Path | None = None,
+    object_storage: SupabaseS3StorageAdapter | None = None,
 ) -> DocumentDeleteResponse:
-    """Delete a document safely by staging its file in quarantine before DB commit."""
+    """Delete a document safely from local quarantine or external object storage."""
     doc = _get_document_or_raise(db, document_id)
+    storage_meta = get_document_storage_metadata(doc)
+    if storage_meta and storage_meta.get("provider") == "supabase_s3":
+        object_key = str(storage_meta.get("object_key") or "").strip()
+        if not object_key:
+            raise StorageDeletionError("Stored object key metadata is missing.")
+        if object_storage is None:
+            raise StorageDeletionError("Supabase S3 storage adapter is not configured.")
+        try:
+            db.delete(doc)
+            db.commit()
+        except SQLAlchemyError as exc:
+            db.rollback()
+            logger.exception("Database error while deleting document_id=%s", document_id)
+            raise DatabaseOperationError("Failed to delete document record.") from exc
+        try:
+            object_storage.delete_object(object_key)
+        except ObjectStorageError as exc:
+            _record_storage_failure_audit(
+                db,
+                action="DOCUMENT_DELETE_OBJECT",
+                target_identifier=doc.id,
+                original_filename=object_key,
+                quarantine_filename=None,
+                reason="Document deleted from DB, but object storage deletion failed.",
+                error_code="OBJECT_DELETE_FAILED",
+                error_detail=str(exc),
+            )
+            raise StorageDeletionError(str(exc)) from exc
+        return DocumentDeleteResponse(
+            document_id=doc.id,
+            deleted=True,
+            storage_deleted=True,
+            message="Document and extracted records deleted successfully.",
+        )
+
     effective_quarantine_dir = quarantine_dir or (storage_dir / ".quarantine")
     staged_q_name: str | None = None
 

@@ -24,7 +24,7 @@ import {
   logout as clearAuthSession,
   type AuthUser,
 } from '../services/authService';
-import { processDocumentWithProgress } from '../services/documentService';
+import { uploadDocumentWithProgress } from '../services/documentService';
 import type {
   DocumentProcessResponse,
   HealthStatus,
@@ -469,50 +469,53 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
         );
 
         try {
-          const result = await processDocumentWithProgress(item.file, {
-            onUploadProgress: (pct) => {
-              lastProgressPct = pct;
-              onItemUpdate?.(item.localId, {
-                status: 'uploading',
-                uploadProgressPct: pct,
-                errorMessage: null,
-              });
-              setManagedDocs((prev) =>
-                prev.map((doc) =>
-                  doc.id === item.localId
-                    ? { ...doc, uploadProgressPct: pct }
-                    : doc,
-                ),
-              );
+          const result = await uploadDocumentWithProgress(
+            item.file,
+            item.category,
+            projectId,
+            {
+              onUploadProgress: (pct) => {
+                lastProgressPct = pct;
+                onItemUpdate?.(item.localId, {
+                  status: 'uploading',
+                  uploadProgressPct: pct,
+                  errorMessage: null,
+                });
+                setManagedDocs((prev) =>
+                  prev.map((doc) =>
+                    doc.id === item.localId
+                      ? { ...doc, uploadProgressPct: pct }
+                      : doc,
+                  ),
+                );
+              },
+              onUploadTransferComplete: () => {
+                lastProgressPct = 100;
+                onItemUpdate?.(item.localId, {
+                  status: 'processing',
+                  uploadProgressPct: 100,
+                  errorMessage: null,
+                });
+                setManagedDocs((prev) =>
+                  prev.map((doc) =>
+                    doc.id === item.localId
+                      ? {
+                          ...doc,
+                          status: 'processing',
+                          uploadProgressPct: 100,
+                          processingStage: 'text_extraction',
+                          processingMessage:
+                            'Upload received. Running PyMuPDF extraction & persistence...',
+                        }
+                      : doc,
+                  ),
+                );
+              },
             },
-            onUploadTransferComplete: () => {
-              lastProgressPct = 100;
-              onItemUpdate?.(item.localId, {
-                status: 'processing',
-                uploadProgressPct: 100,
-                errorMessage: null,
-              });
-              setManagedDocs((prev) =>
-                prev.map((doc) =>
-                  doc.id === item.localId
-                    ? {
-                        ...doc,
-                        status: 'processing',
-                        uploadProgressPct: 100,
-                        processingStage: 'text_extraction',
-                        processingMessage:
-                          'Upload received. Running PyMuPDF page text extraction...',
-                      }
-                    : doc,
-                ),
-              );
-            },
-          });
+          );
 
           succeeded += 1;
-          setProcessedDocs((prev) => [result, ...prev]);
-          setSelectedDocIndex(0);
-          setSelectedManagedDocId(item.localId);
+          setSelectedManagedDocId(result.id);
 
           onItemUpdate?.(item.localId, {
             status: 'completed',
@@ -525,17 +528,19 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
               doc.id === item.localId
                 ? {
                     ...doc,
-                    documentName: result.document_name,
+                    id: result.id,
+                    projectId: result.project_id ?? projectId,
+                    documentName: result.original_filename,
                     fileSizeBytes: result.file_size_bytes,
                     pageCount: result.page_count,
                     totalCharacters: result.total_characters,
-                    processedAt: result.processed_at,
+                    processedAt: result.processed_at || result.uploaded_at,
                     status: 'completed',
                     uploadProgressPct: 100,
                     processingStage: 'processing_completed',
-                    processingMessage: `Extracted ${result.page_count} page(s) via PyMuPDF.`,
+                    processingMessage: `Stored & extracted ${result.page_count} page(s).`,
                     errorMessage: null,
-                    pages: result.pages,
+                    source: 'project_async_api',
                   }
                 : doc,
             ),
@@ -575,6 +580,13 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
         }
       }
 
+      if (succeeded > 0) {
+        void queryClient.invalidateQueries({
+          queryKey: ['project-documents', projectId],
+        });
+        void queryClient.invalidateQueries({ queryKey: ['projects'] });
+      }
+
       if (!stoppedForAuth) {
         setNotifications((prev) => [
           {
@@ -590,7 +602,7 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
       uploadLockRef.current = false;
       setIsUploading(false);
     },
-    [currentUser],
+    [currentUser, queryClient],
   );
 
   const removeManagedDoc = useCallback((docId: string) => {

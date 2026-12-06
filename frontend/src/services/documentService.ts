@@ -1,6 +1,7 @@
 import {
   API_BASE_URL,
   PendingBackendEndpointError,
+  requestBlob,
   requestFormDataWithProgress,
   requestJson,
   type UploadProgressCallbacks,
@@ -137,6 +138,53 @@ function mapVolumeTypeToBackendDocumentType(volumeType: DprVolumeType): string {
     return 'other';
   }
   return volumeType;
+}
+
+export interface BackendDocumentUploadResponse {
+  id: string;
+  project_id: string | null;
+  owner_user_id: string | null;
+  original_filename: string;
+  document_type: string;
+  file_size_bytes: number;
+  page_count: number;
+  total_characters: number;
+  table_count: number;
+  status: string;
+  uploaded_at: string;
+  processed_at: string | null;
+}
+
+export function uploadDocumentWithProgress(
+  file: File,
+  volumeType: DprVolumeType,
+  projectId: string,
+  callbacks?: UploadProgressCallbacks,
+  signal?: AbortSignal,
+): Promise<BackendDocumentUploadResponse> {
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('document_type', mapVolumeTypeToBackendDocumentType(volumeType));
+  if (projectId && projectId !== 'default') {
+    formData.append('project_id', projectId);
+  }
+  return requestFormDataWithProgress<BackendDocumentUploadResponse>(
+    '/documents',
+    formData,
+    {
+      callbacks,
+      signal,
+      fallbackError: 'Document upload failed',
+      requireAuth: true,
+    },
+  );
+}
+
+export async function downloadDocumentBlob(documentId: string): Promise<Blob> {
+  return requestBlob(
+    `/documents/${encodeURIComponent(documentId)}/download`,
+    'Failed to download document',
+  );
 }
 
 export async function uploadProjectDocumentAsync(

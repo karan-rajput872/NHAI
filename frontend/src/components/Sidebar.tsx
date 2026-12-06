@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
+import { DEMO_GUEST_MODE } from '../config/demoMode';
 import { useDprSession } from '../context/DprSessionContext';
 
 interface SidebarProps {
@@ -124,13 +125,15 @@ export function Sidebar({
       items: [
         ...(isRegisteredUser
           ? [
-              {
-                to: '/account',
-                label: 'Account Settings',
-                icon: User,
-              },
-            ]
-          : [
+            {
+              to: '/account',
+              label: 'Account Settings',
+              icon: User,
+            },
+          ]
+          : DEMO_GUEST_MODE
+            ? []
+            : [
               {
                 to: '/login',
                 label: 'Sign In',

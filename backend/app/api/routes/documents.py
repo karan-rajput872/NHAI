@@ -1,6 +1,7 @@
 """Document upload, management, page text, and table extraction endpoints."""
 
 from pathlib import Path
+import re
 from typing import Literal
 from fastapi import (
     APIRouter,
@@ -12,6 +13,7 @@ from fastapi import (
     UploadFile,
     status,
 )
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -54,12 +56,19 @@ from app.services.document_service import (
     get_document_detail,
     get_document_page,
     get_document_status,
+    get_document_storage_metadata,
     ingest_and_process_from_path,
     list_document_pages,
     list_document_tables,
     list_documents,
 )
-from app.services.storage_service import StorageError
+from app.services.object_storage_service import (
+    ObjectNotFoundError,
+    ObjectStorageError,
+    ObjectStorageUnavailableError,
+    get_object_storage_adapter,
+)
+from app.services.storage_service import StorageError, resolve_safe_storage_path
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -111,6 +120,7 @@ async def upload_document(
             ocr_settings=ocr_settings,
             owner_user_id=current_user.id,
             project_id=norm_project_id,
+            object_storage=get_object_storage_adapter(settings),
         )
     except FileTooLargeError as exc:
         raise HTTPException(
@@ -125,6 +135,11 @@ async def upload_document(
     except PDFProcessingError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+    except ObjectStorageUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
         ) from exc
     except (StorageError, DatabaseOperationError) as exc:
@@ -316,6 +331,71 @@ def get_tables(
     )
 
 
+@router.get("/{document_id}/download")
+def download_document(
+    document_id: str,
+    mode: Literal["stream", "signed_url"] = Query("stream"),
+    current_user: UserRecord = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    """Download an authorized DPR PDF from private object storage or local storage."""
+    doc = require_document_access(db, current_user, document_id, write=False)
+    safe_disp = re.sub(r"[^A-Za-z0-9._ -]+", "_", doc.original_filename).strip() or "document.pdf"
+    storage_meta = get_document_storage_metadata(doc)
+
+    if storage_meta and storage_meta.get("provider") == "supabase_s3":
+        object_key = str(storage_meta.get("object_key") or "").strip()
+        if not object_key:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Stored document object key is missing.")
+        adapter = get_object_storage_adapter(settings)
+        if adapter is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Supabase S3 storage backend is not configured.",
+            )
+        try:
+            if mode == "signed_url":
+                url = adapter.generate_signed_download_url(object_key, download_filename=safe_disp)
+                return JSONResponse(
+                    content={
+                        "document_id": doc.id,
+                        "download_url": url,
+                        "expires_in": settings.supabase_s3_signed_url_expire_seconds,
+                    }
+                )
+            stream = adapter.stream_object(object_key)
+        except ObjectNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except ObjectStorageUnavailableError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        except ObjectStorageError as exc:
+            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
+
+        return StreamingResponse(
+            stream,
+            media_type=doc.mime_type or "application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="{safe_disp}"'},
+        )
+
+    if mode == "signed_url":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Signed download URLs are only available for object-storage documents.",
+        )
+    try:
+        local_path = resolve_safe_storage_path(settings.resolved_upload_dir, doc.storage_filename)
+    except StorageError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    if not local_path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Stored document file not found.")
+    return FileResponse(
+        path=local_path,
+        media_type=doc.mime_type or "application/pdf",
+        filename=safe_disp,
+    )
+
+
 @router.delete("/{document_id}", response_model=DocumentDeleteResponse)
 def remove_document(
     document_id: str,
@@ -331,6 +411,7 @@ def remove_document(
             document_id=doc.id,
             storage_dir=settings.resolved_upload_dir,
             quarantine_dir=settings.resolved_quarantine_dir,
+            object_storage=get_object_storage_adapter(settings),
         )
     except InvalidIdentifierError as exc:
         raise HTTPException(
@@ -340,6 +421,11 @@ def remove_document(
     except DocumentNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except ObjectStorageUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
         ) from exc
     except (StorageDeletionError, DatabaseOperationError) as exc:

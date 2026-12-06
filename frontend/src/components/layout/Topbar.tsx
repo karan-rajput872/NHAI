@@ -1,5 +1,6 @@
 import { LogIn, LogOut, Menu, RefreshCw } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
+import { DEMO_GUEST_MODE } from '../../config/demoMode';
 import { useDprSession } from '../../context/DprSessionContext';
 import { ProjectSelector } from './ProjectSelector';
 
@@ -114,6 +115,12 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
               <LogOut className="h-3 w-3" />
               <span className="hidden sm:inline">Sign out</span>
             </button>
+          </div>
+        ) : DEMO_GUEST_MODE ? (
+          <div className="flex items-center gap-1.5">
+            <span className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700">
+              {currentUser ? 'Demo Guest Workspace' : 'Connecting Guest...'}
+            </span>
           </div>
         ) : (
           <div className="flex items-center gap-1.5">
