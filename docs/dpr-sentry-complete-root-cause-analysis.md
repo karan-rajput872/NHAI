@@ -1,0 +1,2 @@
+# DPR SENTRY — Complete Root-Cause Analysis
+See [dpr-sentry-complete-issue-register.md](file:///c:/Users/KIIT/OneDrive/Documents/DPR-Intelligence/docs/dpr-sentry-complete-issue-register.md), [auth-registration-404-root-cause-report.md](file:///c:/Users/KIIT/OneDrive/Documents/DPR-Intelligence/docs/auth-registration-404-root-cause-report.md), and [authentication-production-root-cause-report.md](file:///c:/Users/KIIT/OneDrive/Documents/DPR-Intelligence/docs/authentication-production-root-cause-report.md).

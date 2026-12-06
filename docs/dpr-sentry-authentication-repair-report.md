@@ -1,0 +1,2 @@
+# DPR SENTRY — Authentication Repair Report
+Local `main @ aba7284` implements full Email/Password registration & login, Google OIDC verification, Remember Me (`30d` vs `1d`) refresh-token rotation with reuse detection, password reset, email verification, profile/session management, and Guest isolation (`151 passed` backend tests). Production verification is `BLOCKED` pending Render deployment of `aba7284` + Alembic `0010_phase_n_full_authentication`.

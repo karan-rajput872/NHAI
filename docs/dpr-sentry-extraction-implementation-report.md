@@ -1,0 +1,2 @@
+# DPR SENTRY — Extraction Implementation Report
+`backend/app/extraction/` (`normalizers.py`, `table_extractor.py`, `text_extractor.py`), `GET /api/v1/projects/{project_id}/extraction`, `POST /api/v1/projects/{project_id}/extract`, and `GET /api/v1/documents/{document_id}/pages` are implemented and verified locally (`test_extraction.py`, `test_stage3_extraction.py`). Frontend `EXTRACTION_API_AVAILABLE = true`; the UI warning was triggered by `404` (`PendingBackendEndpointError`) from the stale Render backend.
