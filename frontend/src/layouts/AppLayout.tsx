@@ -41,7 +41,7 @@ export function AppLayout() {
           {DEMO_GUEST_MODE && !currentUser && !isAuthLoading && backendOnline !== null && (
             <div className="mb-4">
               <ErrorState
-                title="Guest Session Pending Backend Deployment"
+                title="Demo Workspace Unavailable"
                 message={
                   authError ||
                   healthError ||

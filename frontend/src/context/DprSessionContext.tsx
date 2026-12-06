@@ -18,6 +18,7 @@ import {
   subscribeToUnauthorized,
   type ApiHealthState,
 } from '../services/api';
+import { DEMO_GUEST_MODE } from '../config/demoMode';
 import {
   createGuestSession,
   fetchCurrentUser,
@@ -194,7 +195,9 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
       sessionInvalidatedRef.current = true;
       setCurrentUser(null);
       setAuthError(
-        'Your session has expired or could not be verified. Please sign in to continue.',
+        DEMO_GUEST_MODE
+          ? 'Your demo workspace session expired or could not be verified. Click Retry to initialize a fresh guest session.'
+          : 'Your session has expired or could not be verified. Please sign in to continue.',
       );
     } finally {
       setIsAuthLoading(false);
@@ -246,15 +249,18 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
       setCurrentUser(null);
       clearUserWorkspaceState();
       setAuthError(
-        'Your session has expired or is invalid. Please sign in to continue.',
+        DEMO_GUEST_MODE
+          ? 'Your demo workspace session expired or is invalid. Click Retry to start a fresh guest session.'
+          : 'Your session has expired or is invalid. Please sign in to continue.',
       );
       setNotifications((prev) => [
         {
           id: `${Date.now()}-auth-expired`,
           tone: 'error',
           title: 'Authentication Required',
-          message:
-            'Your session expired or was rejected (HTTP 401). Sign in again to upload or access DPR documents.',
+          message: DEMO_GUEST_MODE
+            ? 'Your guest session expired or was rejected (HTTP 401). Click Retry in the workspace banner to re-initialize.'
+            : 'Your session expired or was rejected (HTTP 401). Sign in again to upload or access DPR documents.',
         },
         ...prev.slice(0, 2),
       ]);
