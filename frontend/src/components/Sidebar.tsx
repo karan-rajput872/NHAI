@@ -10,8 +10,11 @@ import {
   GitCompare,
   Info,
   LayoutDashboard,
+  LogIn,
   ShieldAlert,
   ShieldCheck,
+  User,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
@@ -40,7 +43,7 @@ export function Sidebar({
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
-  const { activeProjectId } = useDprSession();
+  const { activeProjectId, isRegisteredUser } = useDprSession();
   const projectBase = `/projects/${activeProjectId}`;
 
   const navGroups: NavGroup[] = [
@@ -117,8 +120,28 @@ export function Sidebar({
       ],
     },
     {
-      heading: 'System',
+      heading: 'Account & System',
       items: [
+        ...(isRegisteredUser
+          ? [
+              {
+                to: '/account',
+                label: 'Account Settings',
+                icon: User,
+              },
+            ]
+          : [
+              {
+                to: '/login',
+                label: 'Sign In',
+                icon: LogIn,
+              },
+              {
+                to: '/register',
+                label: 'Create Account',
+                icon: UserPlus,
+              },
+            ]),
         {
           to: '/admin/diagnostics',
           label: 'Admin Diagnostics',
@@ -203,10 +226,9 @@ export function Sidebar({
                     title={item.label}
                     onClick={onCloseMobile}
                     className={({ isActive }) =>
-                      `flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium transition-colors ${
-                        isActive
-                          ? 'bg-blue-600 text-white'
-                          : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                      `flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium transition-colors ${isActive
+                        ? 'bg-blue-600 text-white'
+                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                       }`
                     }
                   >
@@ -225,13 +247,12 @@ export function Sidebar({
           <span>API Status</span>
           <span className="flex items-center gap-1.5 font-medium text-slate-200">
             <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                backendOnline === true
-                  ? 'bg-emerald-400'
-                  : backendOnline === false
-                    ? 'bg-rose-400'
-                    : 'bg-amber-400'
-              }`}
+              className={`h-1.5 w-1.5 rounded-full ${backendOnline === true
+                ? 'bg-emerald-400'
+                : backendOnline === false
+                  ? 'bg-rose-400'
+                  : 'bg-amber-400'
+                }`}
             />
             {backendOnline === true
               ? 'Connected'

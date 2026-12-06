@@ -13,6 +13,7 @@ import {
   classifyApiHealthState,
   fetchHealth,
   getAuthToken,
+  getRefreshToken,
   processDocument,
   subscribeToUnauthorized,
   type ApiHealthState,
@@ -47,6 +48,14 @@ export interface BatchUploadRequestItem {
   category: DprVolumeType;
 }
 
+export type AuthLifecycleState =
+  | 'INITIALIZING'
+  | 'AUTHENTICATED'
+  | 'GUEST'
+  | 'UNAUTHENTICATED'
+  | 'SESSION_EXPIRED'
+  | 'AUTH_ERROR';
+
 interface DprSessionContextValue {
   health: HealthStatus | null;
   backendOnline: boolean | null;
@@ -55,6 +64,8 @@ interface DprSessionContextValue {
   isCheckingHealth: boolean;
   recheckHealth: () => Promise<void>;
   currentUser: AuthUser | null;
+  authState: AuthLifecycleState;
+  isRegisteredUser: boolean;
   isAuthenticated: boolean;
   isAuthLoading: boolean;
   authError: string | null;
@@ -98,7 +109,7 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
   const [activeProjectId, setActiveProjectId] = useState('default');
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState<boolean>(() =>
-    Boolean(getAuthToken()),
+    Boolean(getAuthToken() || getRefreshToken()),
   );
   const [authError, setAuthError] = useState<string | null>(null);
   const [processedDocs, setProcessedDocs] = useState<DocumentProcessResponse[]>(
@@ -161,7 +172,7 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
   }, [queryClient]);
 
   const refreshCurrentUser = useCallback(async () => {
-    if (!getAuthToken()) {
+    if (!getAuthToken() && !getRefreshToken()) {
       setCurrentUser(null);
       setIsAuthLoading(false);
       return;
@@ -222,7 +233,7 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
     sessionInvalidatedRef.current = false;
     guestInitRef.current = false;
     previousUserIdRef.current = null;
-    clearAuthSession();
+    void clearAuthSession();
     setCurrentUser(null);
     setAuthError(null);
     clearUserWorkspaceState();
@@ -260,6 +271,7 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
       isAuthLoading ||
       currentUser !== null ||
       getAuthToken() !== null ||
+      getRefreshToken() !== null ||
       guestInitRef.current ||
       explicitSignOutRef.current ||
       sessionInvalidatedRef.current
@@ -586,6 +598,22 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
     setSelectedManagedDocId((current) => (current === docId ? null : current));
   }, []);
 
+  const isRegisteredUser = Boolean(
+    currentUser && !currentUser.is_guest && currentUser.auth_provider !== 'guest',
+  );
+
+  const authState: AuthLifecycleState = isAuthLoading
+    ? 'INITIALIZING'
+    : currentUser
+      ? isRegisteredUser
+        ? 'AUTHENTICATED'
+        : 'GUEST'
+      : sessionInvalidatedRef.current
+        ? 'SESSION_EXPIRED'
+        : authError
+          ? 'AUTH_ERROR'
+          : 'UNAUTHENTICATED';
+
   return (
     <DprSessionContext.Provider
       value={{
@@ -596,6 +624,8 @@ export function DprSessionProvider({ children }: { children: ReactNode }) {
         isCheckingHealth: healthQuery.isFetching,
         recheckHealth,
         currentUser,
+        authState,
+        isRegisteredUser,
         isAuthenticated: Boolean(currentUser && getAuthToken()),
         isAuthLoading,
         authError,

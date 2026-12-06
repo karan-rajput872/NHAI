@@ -41,7 +41,7 @@ def test_alembic_upgrade_0009_matches_metadata_and_downgrade(tmp_path: Path) -> 
     db_url = f"sqlite:///{db_path.as_posix()}"
     cfg = _alembic_cfg(db_url)
 
-    assert HEAD_REVISION == "0009_phase_j_engineering_intelligence"
+    assert HEAD_REVISION == "0010_phase_n_full_authentication"
     command.upgrade(cfg, "head")
 
     engine = create_db_engine(db_url)
@@ -58,7 +58,7 @@ def test_alembic_upgrade_0009_matches_metadata_and_downgrade(tmp_path: Path) -> 
 
         with engine.connect() as conn:
             ver = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            assert ver == "0009_phase_j_engineering_intelligence"
+            assert ver == "0010_phase_n_full_authentication"
             mc = MigrationContext.configure(conn)
             assert compare_metadata(mc, Base.metadata) == []
             assert conn.execute(text("PRAGMA foreign_key_check")).fetchall() == []

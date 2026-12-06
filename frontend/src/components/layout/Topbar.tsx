@@ -15,7 +15,7 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
     isCheckingHealth,
     recheckHealth,
     currentUser,
-    isAuthenticated,
+    isRegisteredUser,
     signOut,
   } = useDprSession();
 
@@ -92,11 +92,15 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
           </button>
         </div>
 
-        {isAuthenticated && currentUser ? (
+        {isRegisteredUser && currentUser ? (
           <div className="flex items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700">
-            <span className="max-w-[120px] truncate font-medium text-slate-900">
+            <Link
+              to="/account"
+              className="max-w-[120px] truncate font-medium text-slate-900 hover:text-blue-600 hover:underline"
+              title="Account Settings"
+            >
               {currentUser.full_name || currentUser.email}
-            </span>
+            </Link>
             <span className="hidden rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 sm:inline">
               {currentUser.role}
             </span>
@@ -112,14 +116,27 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
             </button>
           </div>
         ) : (
-          <Link
-            to="/login"
-            state={{ from: location.pathname }}
-            className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100"
-          >
-            <LogIn className="h-3.5 w-3.5" />
-            <span>Sign in</span>
-          </Link>
+          <div className="flex items-center gap-1.5">
+            {currentUser && (
+              <span className="hidden rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-600 md:inline">
+                Guest Workspace
+              </span>
+            )}
+            <Link
+              to="/login"
+              state={{ from: location.pathname }}
+              className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100"
+            >
+              <LogIn className="h-3.5 w-3.5" />
+              <span>Sign in</span>
+            </Link>
+            <Link
+              to="/register"
+              className="hidden items-center rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:inline-flex"
+            >
+              Create Account
+            </Link>
+          </div>
         )}
       </div>
     </header>

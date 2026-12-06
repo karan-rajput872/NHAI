@@ -99,6 +99,20 @@ class Settings(BaseSettings):
     jwt_secret_key: str = ""
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = Field(default=30, ge=1, le=1440)
+    refresh_token_expire_days: int = Field(default=1, ge=1, le=90)
+    remember_me_expire_days: int = Field(default=30, ge=1, le=365)
+    password_reset_expire_minutes: int = Field(default=30, ge=5, le=1440)
+    email_verification_expire_hours: int = Field(default=24, ge=1, le=168)
+    email_verification_required: bool = False
+    google_oauth_client_id: str = ""
+    google_oauth_client_ids: str = ""
+    frontend_base_url: str = "http://localhost:5173"
+    smtp_host: str = ""
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from_email: str = ""
+    smtp_use_tls: bool = True
     require_postgres_in_production: bool = False
     ai_provider_enabled: bool = False
     ai_provider_name: str = ""
@@ -159,6 +173,21 @@ class Settings(BaseSettings):
         if self.is_production:
             raise ValueError("JWT_SECRET_KEY is required in production.")
         return _EPHEMERAL_DEV_JWT_SECRET
+
+    @property
+    def google_client_id_list(self) -> list[str]:
+        ids: list[str] = []
+        if self.google_oauth_client_id.strip():
+            ids.append(self.google_oauth_client_id.strip())
+        for item in self.google_oauth_client_ids.split(","):
+            cleaned = item.strip()
+            if cleaned and cleaned not in ids:
+                ids.append(cleaned)
+        return ids
+
+    @property
+    def smtp_configured(self) -> bool:
+        return bool(self.smtp_host.strip() and self.smtp_from_email.strip())
 
     @property
     def is_production(self) -> bool:

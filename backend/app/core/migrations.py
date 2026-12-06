@@ -194,8 +194,11 @@ KNOWN_APP_TABLES = set(CORE_TABLES_0001.keys()) | {
     "risk_correlation_groups",
     "risk_trend_events",
     "risk_explanations",
+    "refresh_sessions",
+    "external_identities",
+    "auth_action_tokens",
 }
-HEAD_REVISION = "0009_phase_j_engineering_intelligence"
+HEAD_REVISION = "0010_phase_n_full_authentication"
 
 FINDING_REVIEWS_COLUMNS: set[str] = {
     "id",
@@ -366,7 +369,27 @@ def _build_revision_specs() -> list[tuple[str, dict[str, set[str]]]]:
         "approval_note", "created_at", "reviewed_at",
     }
 
+    spec_0010 = {t: set(cols) for t, cols in spec_0009.items()}
+    spec_0010["users"] = set(spec_0009["users"]) | {
+        "has_password",
+        "auth_provider",
+        "email_verified",
+        "is_guest",
+    }
+    spec_0010["refresh_sessions"] = {
+        "id", "user_id", "token_hash", "token_family_id", "remember_me",
+        "user_agent", "created_at", "expires_at", "last_used_at",
+        "revoked_at", "replaced_by_session_id",
+    }
+    spec_0010["external_identities"] = {
+        "id", "user_id", "provider", "provider_subject", "email", "created_at",
+    }
+    spec_0010["auth_action_tokens"] = {
+        "id", "user_id", "token_type", "token_hash", "expires_at", "used_at", "created_at",
+    }
+
     return [
+        ("0010_phase_n_full_authentication", spec_0010),
         ("0009_phase_j_engineering_intelligence", spec_0009),
         ("0008_phase_i_residual_hardening", spec_0007),
         ("0007_phase_i_review_workflow", spec_0007),

@@ -76,6 +76,7 @@ SessionLocal = sessionmaker(
 
 def init_db(target_engine: Engine | None = None) -> None:
     """Create all database tables and apply safe additive schema migrations if needed."""
+    import app.models.auth_session  # noqa: F401
     import app.models.document  # noqa: F401
     import app.models.extracted_entity  # noqa: F401
     import app.models.finding_review  # noqa: F401

@@ -1,21 +1,26 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { DprSessionProvider } from './context/DprSessionContext';
 import { AppLayout } from './layouts/AppLayout';
+import { AccountSettingsPage } from './pages/AccountSettingsPage';
 import { AdminDiagnosticsPage } from './pages/AdminDiagnosticsPage';
 import { CrossDocumentComparisonPage } from './pages/CrossDocumentComparisonPage';
 import { DocumentUploadPage } from './pages/DocumentUploadPage';
 import { EvidenceInspectorPage } from './pages/EvidenceInspectorPage';
 import { ExtractionExplorerPage } from './pages/ExtractionExplorerPage';
+import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
 import { LoginPage } from './pages/LoginPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { ProjectDetailsPage } from './pages/ProjectDetailsPage';
 import { ProjectNewPage } from './pages/ProjectNewPage';
 import { ProjectsPage } from './pages/ProjectsPage';
+import { RegisterPage } from './pages/RegisterPage';
 import { ReportsExportsPage } from './pages/ReportsExportsPage';
+import { ResetPasswordPage } from './pages/ResetPasswordPage';
 import { ReviewApprovalPage } from './pages/ReviewApprovalPage';
 import { RiskIntelligencePage } from './pages/RiskIntelligencePage';
 import { ValidationFindingsPage } from './pages/ValidationFindingsPage';
+import { VerifyEmailPage } from './pages/VerifyEmailPage';
 
 export function App() {
   return (
@@ -24,6 +29,11 @@ export function App() {
         <Route path="/" element={<Navigate to="/dashboard" replace />} />
         <Route element={<AppLayout />}>
           <Route path="/login" element={<LoginPage />} />
+          <Route path="/register" element={<RegisterPage />} />
+          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+          <Route path="/reset-password" element={<ResetPasswordPage />} />
+          <Route path="/verify-email" element={<VerifyEmailPage />} />
+          <Route path="/account" element={<AccountSettingsPage />} />
           <Route path="/dashboard" element={<OverviewPage />} />
           <Route path="/projects" element={<ProjectsPage />} />
           <Route path="/projects/new" element={<ProjectNewPage />} />

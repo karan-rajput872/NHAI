@@ -45,7 +45,10 @@ export const API_BASE_URL = resolveApiBaseUrl(
 );
 
 const AUTH_TOKEN_STORAGE_KEY = 'dpr_access_token';
+const REFRESH_TOKEN_STORAGE_KEY = 'dpr_refresh_token';
+const REMEMBER_ME_STORAGE_KEY = 'dpr_remember_me';
 const unauthorizedListeners = new Set<() => void>();
+let activeRefreshPromise: Promise<boolean> | null = null;
 
 export function subscribeToUnauthorized(listener: () => void): () => void {
   unauthorizedListeners.add(listener);
@@ -54,17 +57,51 @@ export function subscribeToUnauthorized(listener: () => void): () => void {
   };
 }
 
+export function isRememberMeEnabled(): boolean {
+  try {
+    return window.localStorage.getItem(REMEMBER_ME_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 export function getAuthToken(): string | null {
   try {
-    return window.sessionStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+    return (
+      window.sessionStorage.getItem(AUTH_TOKEN_STORAGE_KEY) ??
+      window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY)
+    );
   } catch {
     return null;
   }
 }
 
-export function setAuthToken(token: string): void {
+export function getRefreshToken(): string | null {
   try {
-    window.sessionStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+    return (
+      window.sessionStorage.getItem(REFRESH_TOKEN_STORAGE_KEY) ??
+      window.localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY)
+    );
+  } catch {
+    return null;
+  }
+}
+
+export function setAuthToken(
+  token: string,
+  refreshToken?: string | null,
+  rememberMe = false,
+): void {
+  try {
+    clearAuthToken();
+    const target = rememberMe ? window.localStorage : window.sessionStorage;
+    target.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+    if (refreshToken) {
+      target.setItem(REFRESH_TOKEN_STORAGE_KEY, refreshToken);
+    }
+    if (rememberMe) {
+      window.localStorage.setItem(REMEMBER_ME_STORAGE_KEY, '1');
+    }
   } catch {
     // Ignore storage quota / SSR errors.
   }
@@ -73,15 +110,64 @@ export function setAuthToken(token: string): void {
 export function clearAuthToken(): void {
   try {
     window.sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    window.sessionStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
+    window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    window.localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
+    window.localStorage.removeItem(REMEMBER_ME_STORAGE_KEY);
   } catch {
     // Ignore storage errors.
   }
 }
 
+export async function tryRefreshAccessToken(): Promise<boolean> {
+  const refreshToken = getRefreshToken();
+  if (!refreshToken) return false;
+  if (activeRefreshPromise) return activeRefreshPromise;
+
+  activeRefreshPromise = (async () => {
+    try {
+      const resp = await fetch(`${API_BASE_URL}/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+      });
+      if (!resp.ok) {
+        clearAuthToken();
+        return false;
+      }
+      const data = (await parseJsonResponse<{
+        access_token: string;
+        refresh_token?: string | null;
+        remember_me?: boolean;
+      }>(resp)) as {
+        access_token: string;
+        refresh_token?: string | null;
+        remember_me?: boolean;
+      };
+      setAuthToken(
+        data.access_token,
+        data.refresh_token ?? refreshToken,
+        Boolean(data.remember_me ?? isRememberMeEnabled()),
+      );
+      return true;
+    } catch {
+      return false;
+    } finally {
+      activeRefreshPromise = null;
+    }
+  })();
+
+  return activeRefreshPromise;
+}
+
 function handleUnauthorizedResponse(cleanPath: string, hadToken: boolean): void {
   clearAuthToken();
   const isAuthEndpoint =
-    cleanPath === '/auth/login' || cleanPath === '/auth/guest';
+    cleanPath === '/auth/login' ||
+    cleanPath === '/auth/register' ||
+    cleanPath === '/auth/google' ||
+    cleanPath === '/auth/guest' ||
+    cleanPath === '/auth/refresh';
   if (!isAuthEndpoint || hadToken) {
     for (const listener of unauthorizedListeners) {
       try {
@@ -148,6 +234,17 @@ export async function requestJson<T>(
     throw await classifyNetworkOrCorsError(API_BASE_URL);
   }
   if (!response.ok) {
+    const isAuthPath = cleanPath.startsWith('/auth/');
+    if (response.status === 401 && !isAuthPath && (await tryRefreshAccessToken())) {
+      const retryResp = await fetch(`${API_BASE_URL}${cleanPath}`, {
+        ...options,
+        headers: buildAuthHeaders(options.headers),
+      });
+      if (retryResp.ok) {
+        return parseJsonResponse<T>(retryResp);
+      }
+      response = retryResp;
+    }
     if (response.status === 401) {
       handleUnauthorizedResponse(cleanPath, hadToken);
     }
@@ -197,6 +294,18 @@ export async function requestBlob(
     throw await classifyNetworkOrCorsError(API_BASE_URL);
   }
   if (!response.ok) {
+    const isAuthPath = cleanPath.startsWith('/auth/');
+    if (response.status === 401 && !isAuthPath && (await tryRefreshAccessToken())) {
+      const retryResp = await fetch(`${API_BASE_URL}${cleanPath}`, {
+        method: 'GET',
+        headers: buildAuthHeaders(),
+        signal,
+      });
+      if (retryResp.ok) {
+        return retryResp.blob();
+      }
+      response = retryResp;
+    }
     if (response.status === 401) {
       handleUnauthorizedResponse(cleanPath, hadToken);
     }

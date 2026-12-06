@@ -1,8 +1,11 @@
 """Argon2id password hashing and HS256 JWT token utilities."""
 
 from datetime import datetime, timedelta, timezone
+import hashlib
+import secrets
 import uuid
 import jwt
+from jwt import PyJWKClient
 from jwt.exceptions import InvalidTokenError
 from pwdlib import PasswordHash
 
@@ -98,3 +101,51 @@ def decode_access_token(
     if not isinstance(sub, str) or not sub.strip():
         raise TokenValidationError("Token subject is missing or invalid.")
     return payload
+
+
+def generate_opaque_token() -> str:
+    """Return a cryptographically random URL-safe opaque token."""
+    return secrets.token_urlsafe(48)
+
+
+def hash_opaque_token(token: str) -> str:
+    """Return the SHA-256 hex digest of an opaque refresh or action token."""
+    return hashlib.sha256((token or "").encode("utf-8")).hexdigest()
+
+
+_GOOGLE_JWKS_CLIENT = PyJWKClient("https://www.googleapis.com/oauth2/v3/certs")
+_GOOGLE_ISSUERS = {"https://accounts.google.com", "accounts.google.com"}
+
+
+def verify_google_id_token(
+    id_token: str,
+    *,
+    settings: Settings | None = None,
+) -> dict:
+    """Verify a Google OIDC ID token signature, issuer, audience, expiry, and email_verified."""
+    cfg = settings or get_settings()
+    allowed_audiences = cfg.google_client_id_list
+    if not allowed_audiences:
+        raise TokenValidationError("Google Sign-In is not configured on the server.")
+    if not id_token or not id_token.strip():
+        raise TokenValidationError("Google credential token is missing.")
+
+    try:
+        signing_key = _GOOGLE_JWKS_CLIENT.get_signing_key_from_jwt(id_token.strip())
+        claims = jwt.decode(
+            id_token.strip(),
+            signing_key.key,
+            algorithms=["RS256"],
+            audience=allowed_audiences,
+            options={"require": ["sub", "exp", "iat", "iss", "email"]},
+        )
+    except InvalidTokenError as exc:
+        raise TokenValidationError("Invalid or expired Google credential.") from exc
+    except Exception as exc:
+        raise TokenValidationError("Unable to verify Google credential.") from exc
+
+    if claims.get("iss") not in _GOOGLE_ISSUERS:
+        raise TokenValidationError("Invalid Google token issuer.")
+    if claims.get("email_verified") is not True:
+        raise TokenValidationError("Google account email address is not verified.")
+    return claims
