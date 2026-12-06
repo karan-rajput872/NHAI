@@ -221,13 +221,27 @@ export async function requestJson<T>(
 
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
   const hadToken = Boolean(getAuthToken());
+  const requestSignal =
+    options.signal ??
+    (typeof AbortSignal !== 'undefined' &&
+    typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(30000)
+      : undefined);
   let response: Response;
   try {
     response = await fetch(`${API_BASE_URL}${cleanPath}`, {
       ...options,
+      signal: requestSignal,
       headers: buildAuthHeaders(options.headers),
     });
   } catch (err) {
+    if (err instanceof DOMException && err.name === 'TimeoutError') {
+      throw new ApiHttpError(
+        'Backend API request timed out. The server may be waking up or overloaded; please retry.',
+        0,
+        'unreachable',
+      );
+    }
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw err;
     }
