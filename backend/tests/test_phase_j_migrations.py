@@ -137,3 +137,59 @@ def test_phase_i_0008_upgrades_to_0009_preserving_records(tmp_path: Path) -> Non
             assert db.get(DocumentRecord, "d-j") is not None
     finally:
         eng_after.dispose()
+
+
+def test_schema_inspector_and_readiness_detect_stamped_missing_tables(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+    from app.core.config import Settings, get_settings
+    from app.core.migrations import check_runtime_schema_compatibility, inspect_database_schema_revision
+    from app.main import create_app
+
+    db_url = f"sqlite:///{(tmp_path / 'broken_stamp.db').as_posix()}"
+    cfg = _alembic_cfg(db_url)
+    # Upgrade only to 0009, then falsely stamp at 0010 without running 0010 DDL
+    command.upgrade(cfg, "0009_phase_j_engineering_intelligence")
+    command.stamp(cfg, "0010_phase_n_full_authentication")
+
+    eng = create_db_engine(db_url)
+    try:
+        report = inspect_database_schema_revision(eng)
+        assert report.status == "incompatible"
+        assert "refresh_sessions" in report.missing_tables
+        assert "users" in report.missing_columns
+        assert "is_guest" in report.missing_columns["users"]
+
+        compat = check_runtime_schema_compatibility(eng)
+        assert compat["schema_compatible"] is False
+        assert compat["migration_current"] is False
+    finally:
+        eng.dispose()
+
+    test_settings = Settings(
+        app_env="test",
+        database_url=db_url,
+        upload_storage_dir=str(tmp_path / "uploads"),
+        temp_upload_dir=str(tmp_path / "tmp"),
+        storage_quarantine_dir=str(tmp_path / "quarantine"),
+    )
+    app = create_app()
+    from app.core.database import get_db
+
+    eng2 = create_db_engine(db_url)
+    try:
+        def _override_db():
+            with Session(eng2) as s:
+                yield s
+
+        app.dependency_overrides[get_db] = _override_db
+        app.dependency_overrides[get_settings] = lambda: test_settings
+        client = TestClient(app)
+        ready = client.get("/api/v1/health/ready")
+        assert ready.status_code == 503
+        body = ready.json()
+        assert body["status"] == "not_ready"
+        assert body["dependencies"]["database"] == "connected"
+        assert body["dependencies"]["database_schema"] == "incompatible"
+    finally:
+        eng2.dispose()
+

@@ -1,0 +1,2 @@
+# Authentication & Guest Session Audit
+Email/Password, Google OIDC, Remember Me (`30d`/`1d`), refresh-token rotation + reuse detection, password reset, email verification, and `POST /api/v1/auth/guest` (`is_guest=True`, `ENGINEER`, isolated `owner_user_id`) are verified locally (`test_full_authentication.py`, `test_guest_workspace.py`). `DEMO_GUEST_MODE` (`VITE_DEMO_MODE !== 'false'`) bypasses `/login` & `/register` while preserving all auth code.

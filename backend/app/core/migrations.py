@@ -420,35 +420,52 @@ def _check_spec(
 
 
 def inspect_database_schema_revision(target_engine: Engine) -> BaselineVerificationReport:
-    """Inspect a database and determine whether it matches a known Alembic revision."""
+    """Inspect a database and independently verify its schema against known Alembic revisions."""
     inspector = inspect(target_engine)
     existing_tables = set(inspector.get_table_names())
+    app_tables_present = existing_tables & KNOWN_APP_TABLES
+    columns_by_table = {
+        tbl: {col["name"] for col in inspector.get_columns(tbl)}
+        for tbl in app_tables_present
+    }
+    specs = _build_revision_specs()
+    spec_map = dict(specs)
 
     if "alembic_version" in existing_tables:
         with target_engine.connect() as conn:
             row = conn.execute(text("SELECT version_num FROM alembic_version LIMIT 1")).fetchone()
             current_rev = str(row[0]) if row else None
         if current_rev:
+            rev_spec = spec_map.get(current_rev)
+            if rev_spec is None:
+                return BaselineVerificationReport(
+                    status="incompatible",
+                    current_alembic_revision=current_rev,
+                    message=f"Database is stamped at unknown revision '{current_rev}'.",
+                )
+            rev_missing_tables, rev_missing_cols = _check_spec(existing_tables, columns_by_table, rev_spec)
+            if rev_missing_tables or rev_missing_cols:
+                return BaselineVerificationReport(
+                    status="incompatible",
+                    current_alembic_revision=current_rev,
+                    missing_tables=rev_missing_tables,
+                    missing_columns=rev_missing_cols,
+                    message=(
+                        f"Database is stamped at '{current_rev}', but is missing expected schema elements."
+                    ),
+                )
             return BaselineVerificationReport(
                 status="already_stamped",
                 matched_revision=current_rev,
                 current_alembic_revision=current_rev,
-                message=f"Database is already tracked by Alembic at revision '{current_rev}'.",
+                message=f"Database is tracked by Alembic at revision '{current_rev}' and schema verified.",
             )
 
-    app_tables_present = existing_tables & KNOWN_APP_TABLES
     if not app_tables_present:
         return BaselineVerificationReport(
             status="empty",
             message="Database has no application tables. Run 'alembic upgrade head' directly instead of stamping.",
         )
-
-    columns_by_table = {
-        tbl: {col["name"] for col in inspector.get_columns(tbl)}
-        for tbl in app_tables_present
-    }
-
-    specs = _build_revision_specs()
     # Match the most specific (newest) known schema where all required tables/columns exist.
     # Also ensure we do not stamp an older revision if newer tables/columns exist partially.
     for idx, (rev_id, spec) in enumerate(specs):
@@ -492,6 +509,37 @@ def inspect_database_schema_revision(target_engine: Engine) -> BaselineVerificat
             "Refusing automatic stamp to prevent schema corruption."
         ),
     )
+
+
+def check_runtime_schema_compatibility(target_engine: Engine) -> dict:
+    """Read-only check verifying that all HEAD_REVISION tables and columns exist."""
+    inspector = inspect(target_engine)
+    existing_tables = set(inspector.get_table_names())
+    app_tables_present = existing_tables & KNOWN_APP_TABLES
+    columns_by_table = {
+        tbl: {col["name"] for col in inspector.get_columns(tbl)}
+        for tbl in app_tables_present
+    }
+    specs = dict(_build_revision_specs())
+    head_spec = specs[HEAD_REVISION]
+    missing_tables, missing_columns = _check_spec(existing_tables, columns_by_table, head_spec)
+
+    current_rev: str | None = None
+    if "alembic_version" in existing_tables:
+        with target_engine.connect() as conn:
+            row = conn.execute(text("SELECT version_num FROM alembic_version LIMIT 1")).fetchone()
+            current_rev = str(row[0]) if row else None
+
+    schema_compatible = not missing_tables and not missing_columns
+    migration_current = current_rev == HEAD_REVISION and schema_compatible
+    return {
+        "schema_compatible": schema_compatible,
+        "migration_current": migration_current,
+        "current_revision": current_rev,
+        "expected_head_revision": HEAD_REVISION,
+        "missing_tables": missing_tables,
+        "missing_columns": missing_columns,
+    }
 
 
 def verify_and_stamp_baseline(

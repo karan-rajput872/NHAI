@@ -1,0 +1,2 @@
+# Storage & Upload Audit
+`POST /api/v1/documents` and `GET /api/v1/documents/{id}/download` support `DOCUMENT_STORAGE_BACKEND=local` (verified locally) and `supabase_s3` ([object_storage_service.py](file:///c:/Users/KIIT/OneDrive/Documents/DPR-Intelligence/backend/app/services/object_storage_service.py), verified with mocked S3). Live Supabase S3 creds previously returned `SignatureDoesNotMatch — HTTP 403`; Render Free local storage is ephemeral.

@@ -8,6 +8,12 @@
   2. `0002_phase_b_projects` — `projects` table + `documents.project_id` FK (`ON DELETE SET NULL`).
   3. `0003_phase_c_standards_and_validation_project` — `standards_sources` table + `validation_results.project_id` FK (`ON DELETE SET NULL`).
   4. `0004_phase_d_layout_metadata` — `document_pages.layout_metadata` (`JSON`).
+  5. `0005_phase_f_authentication_rbac` — `users` + ownership/RBAC columns.
+  6. `0006_phase_g_storage_audit` — `storage_cleanup_audits`.
+  7. `0007_phase_i_review_workflow` — `finding_reviews` + `finding_review_actions`.
+  8. `0008_phase_i_residual_hardening` — review/ownership hardening.
+  9. `0009_phase_j_engineering_intelligence` — `risk_assessments`, `risk_correlations`, `risk_actions`, `risk_explanations`.
+  10. `0010_phase_n_full_authentication` — `users` (`has_password`, `auth_provider`, `email_verified`, `is_guest`), `refresh_sessions`, `external_identities`, `auth_action_tokens` (current head).
 
 ## 2. Backup-First Workflow (Windows PowerShell)
 Always back up an existing SQLite database before running migrations or stamping:
