@@ -160,4 +160,13 @@ test('classifyHttpErrorKind and empty/422/403/404/500/503 error parsing', async 
     { status: 422, headers: { 'content-type': 'application/json' } },
   );
   assert.match(await parseErrorResponse(err422, 'Validation'), /body\.name: Field required/);
+
+  const err500ReqId = new Response(
+    JSON.stringify({ detail: 'Internal server error.', request_id: 'req-12345' }),
+    { status: 500, headers: { 'content-type': 'application/json' } },
+  );
+  assert.equal(
+    await parseErrorResponse(err500ReqId, 'Request failed'),
+    'Internal server error. (Request ID: req-12345)',
+  );
 });

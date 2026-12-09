@@ -165,9 +165,17 @@ export function extractApiErrorDetail(
     return fallbackMessage;
   }
 
-  const record = payload as { detail?: unknown; message?: unknown };
+  const record = payload as {
+    detail?: unknown;
+    message?: unknown;
+    request_id?: unknown;
+  };
+  const reqSuffix =
+    typeof record.request_id === 'string' && record.request_id.trim()
+      ? ` (Request ID: ${record.request_id.trim()})`
+      : '';
   if (typeof record.detail === 'string' && record.detail.trim()) {
-    return record.detail;
+    return `${record.detail}${reqSuffix}`;
   }
 
   if (Array.isArray(record.detail) && record.detail.length > 0) {

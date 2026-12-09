@@ -181,10 +181,22 @@ export function OverviewPage() {
         <StatCard
           label="DPR Projects"
           icon={<FolderKanban className="h-3.5 w-3.5 text-slate-500" />}
-          value={hasLiveProjects ? projects.length : '—'}
+          value={
+            hasLiveProjects
+              ? projects.length
+              : currentUser && projectsQuery.isLoading
+                ? '...'
+                : currentUser && projectsQuery.isError
+                  ? '!'
+                  : '—'
+          }
           hint={
             currentUser
-              ? 'Persisted workspaces'
+              ? projectsQuery.isError
+                ? 'Failed to load projects'
+                : projectsQuery.isLoading
+                  ? 'Loading projects...'
+                  : 'Persisted workspaces'
               : authError
                 ? 'Workspace unavailable'
                 : 'Initializing workspace...'

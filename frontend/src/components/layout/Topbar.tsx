@@ -16,6 +16,8 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
     isCheckingHealth,
     recheckHealth,
     currentUser,
+    isAuthLoading,
+    authError,
     isRegisteredUser,
     signOut,
   } = useDprSession();
@@ -118,8 +120,20 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
           </div>
         ) : DEMO_GUEST_MODE ? (
           <div className="flex items-center gap-1.5">
-            <span className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700">
-              {currentUser ? 'Demo Guest Workspace' : 'Connecting Guest...'}
+            <span
+              className={`rounded-md border px-2.5 py-1 text-[11px] font-medium ${
+                currentUser
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : !isAuthLoading && authError
+                    ? 'border-rose-200 bg-rose-50 text-rose-700'
+                    : 'border-slate-200 bg-slate-50 text-slate-700'
+              }`}
+            >
+              {currentUser
+                ? 'Demo Guest Workspace'
+                : !isAuthLoading && authError
+                  ? 'Guest Unavailable'
+                  : 'Connecting Guest...'}
             </span>
           </div>
         ) : (
