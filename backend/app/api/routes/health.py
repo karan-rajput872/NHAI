@@ -9,10 +9,9 @@ from sqlalchemy.orm import Session
 
 from app.core.auth import require_admin
 from app.core.config import Settings, get_settings
-from app.core.migrations import check_runtime_schema_compatibility
+from app.core.migrations import HEAD_REVISION, check_runtime_schema_compatibility
 from app.services.object_storage_service import get_object_storage_adapter
 from app.core.database import get_db
-from app.core.migrations import HEAD_REVISION
 from app.document_processing.ocr_engine import OcrSettings, TesseractOcrEngine
 from app.models.storage_audit import StorageQuarantineItemRecord
 from app.models.user import UserRecord
@@ -124,7 +123,12 @@ def readiness_probe(
     if settings.is_production and settings.uses_local_sqlite:
         warnings.append("Production is using local SQLite; configure external PostgreSQL for durability.")
 
-    ready = db_ok and storage_ok and schema_compatible
+    ready = (
+        db_ok
+        and storage_ok
+        and schema_compatible
+        and (migration_current or not settings.is_production)
+    )
     storage_persistent = bool(settings.uses_supabase_s3 or not settings.uses_relative_upload_dir)
     payload = {
         "status": "ready" if ready else "not_ready",
